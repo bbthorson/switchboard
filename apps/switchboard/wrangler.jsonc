@@ -14,14 +14,14 @@
     {
       "binding": "DB",
       "database_name": "switchboard",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "d17f86d4-13b7-4547-af9d-eaab42fa87f2",
       "migrations_dir": "migrations"
     }
   ],
   "vars": {
     // Env-driven so Switchboard can deploy on *.workers.dev and move to a custom domain later.
-    "PUBLIC_BASE_URL": "https://switchboard.example.workers.dev",
-    "SWITCHBOARD_DID": "did:web:switchboard.example.workers.dev",
+    "PUBLIC_BASE_URL": "https://switchboard.bbthorson.workers.dev",
+    "SWITCHBOARD_DID": "did:web:switchboard.bbthorson.workers.dev",
     // Comma-separated app DIDs allowed on the app-to-service XRPC plane. Empty = fail closed.
     "ALLOWED_CALLER_DIDS": "",
     // Subset allowed to mutate bindings / issue verification tokens / createUnverified=true.
