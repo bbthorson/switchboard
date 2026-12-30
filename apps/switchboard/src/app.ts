@@ -540,7 +540,10 @@ export function createApp(deps: AppDeps) {
 
   const verifyTwilio = async (c: Context, params: Record<string, string>): Promise<boolean> => {
     if (!deps.twilioAuthToken) return true;
-    const url = `${deps.publicBaseUrl.replace(/\/+$/, '')}${new URL(c.req.url).pathname}`;
+    // Twilio signs the full URL, query included. Leaving the query out rejects
+    // every recording, keypad and verification webhook.
+    const { pathname, search } = new URL(c.req.url);
+    const url = `${deps.publicBaseUrl.replace(/\/+$/, '')}${pathname}${search}`;
     return verifyTwilioSignature({
       authToken: deps.twilioAuthToken,
       signature: c.req.header('x-twilio-signature'),
