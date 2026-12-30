@@ -1,7 +1,8 @@
 import { D1ReplayGuard } from '@bbthorson/atproto-cf-auth/service-auth';
 import { createApp, SWITCHBOARD_SERVICE_ID } from './app';
 import { createServiceAuthVerifier, parseDidSet } from './auth/service-auth';
-import { NoopBouncerChecker } from './bouncer';
+import { loadSigningKey } from './auth/signing-key';
+import { createHttpBouncerChecker, NoopBouncerChecker } from './bouncer';
 import { D1Store } from './d1-store';
 
 export interface Env {
@@ -16,6 +17,8 @@ export interface Env {
   BOUNCER_DID?: string;
   PHONE_HASH_PEPPER?: string;
   TWILIO_AUTH_TOKEN?: string;
+  /** Optional ES256 private JWK for signing outbound Bouncer service-auth JWTs. */
+  SWITCHBOARD_SIGNING_JWK?: string;
   /** Local dev only: trust `x-dev-did`. Never set in production. */
   DEV_AUTH?: string;
 }
@@ -28,17 +31,34 @@ export default {
       serviceId: SWITCHBOARD_SERVICE_ID,
       replay: new D1ReplayGuard(env.DB, { createTable: false }),
     });
+
+    const signing =
+      env.SWITCHBOARD_SIGNING_JWK && env.BOUNCER_DID
+        ? await loadSigningKey({
+            jwkJson: env.SWITCHBOARD_SIGNING_JWK,
+            iss: env.SWITCHBOARD_DID,
+            aud: env.BOUNCER_DID,
+          })
+        : null;
+
+    const bouncer =
+      signing && env.BOUNCER_BASE_URL
+        ? createHttpBouncerChecker({
+            baseUrl: env.BOUNCER_BASE_URL,
+            getToken: (lxm) => signing.signer({ lxm }),
+          })
+        : new NoopBouncerChecker();
+
     const app = createApp({
       store,
       allowedCallerDids: parseDidSet(env.ALLOWED_CALLER_DIDS),
       provisionCallerDids: parseDidSet(env.PROVISION_CALLER_DIDS),
-      // Wire createHttpBouncerChecker once SWITCHBOARD_SIGNING_JWK is provisioned and
-      // Switchboard's did:web is added to Bouncer's ALLOWED_CALLER_DIDS.
-      bouncer: new NoopBouncerChecker(),
+      bouncer,
       phoneHashPepper: env.PHONE_HASH_PEPPER,
       twilioAuthToken: env.TWILIO_AUTH_TOKEN,
       publicBaseUrl: env.PUBLIC_BASE_URL,
       switchboardDid: env.SWITCHBOARD_DID,
+      publicKeyMultibase: signing?.publicKeyMultibase,
       verifyCaller: async (r, lxm) => {
         if (env.DEV_AUTH === 'true') return r.headers.get('x-dev-did');
         const result = await verify(r.headers.get('authorization'), lxm);

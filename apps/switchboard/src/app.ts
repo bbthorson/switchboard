@@ -36,6 +36,8 @@ export interface AppDeps {
   twilioAuthToken?: string;
   publicBaseUrl: string;
   switchboardDid?: string;
+  /** Optional `#atproto` ES256 Multikey advertised in `/.well-known/did.json`. */
+  publicKeyMultibase?: string;
   now?: () => Date;
 }
 
@@ -87,9 +89,23 @@ export function createApp(deps: AppDeps) {
 
   app.get('/.well-known/did.json', (c) => {
     if (!deps.switchboardDid) return c.json({ error: 'NotFound', message: 'no DID configured' }, 404);
+    const keyId = `${deps.switchboardDid}#atproto`;
     return c.json({
       '@context': ['https://www.w3.org/ns/did/v1'],
       id: deps.switchboardDid,
+      ...(deps.publicKeyMultibase
+        ? {
+            verificationMethod: [
+              {
+                id: keyId,
+                type: 'Multikey',
+                controller: deps.switchboardDid,
+                publicKeyMultibase: deps.publicKeyMultibase,
+              },
+            ],
+            authentication: [keyId],
+          }
+        : {}),
       service: [{ id: `#${SWITCHBOARD_SERVICE_ID}`, type: 'SwitchboardService', serviceEndpoint: deps.publicBaseUrl }],
     });
   });

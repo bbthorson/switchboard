@@ -9,6 +9,7 @@
     "db:migrate:local": "wrangler d1 migrations apply switchboard --local"
   },
   "dependencies": {
+    "@atproto/crypto": "^0.5.9",
     "@bbthorson/atproto-cf-auth": "^0.10.0",
     "@bbthorson/switchboard-shared": "*",
     "hono": "^4.13.16",
