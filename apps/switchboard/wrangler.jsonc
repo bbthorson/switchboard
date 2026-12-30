@@ -1,0 +1,40 @@
+{
+  // Switchboard — Telecom & Off-Protocol Identity Bridge (Jobs 2 + 3).
+  "name": "switchboard",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-10-13",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "switchboard",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    // Env-driven so Switchboard can deploy on *.workers.dev and move to a custom domain later.
+    "PUBLIC_BASE_URL": "https://switchboard.example.workers.dev",
+    "SWITCHBOARD_DID": "did:web:switchboard.example.workers.dev",
+    // Comma-separated app DIDs allowed on the app-to-service XRPC plane. Empty = fail closed.
+    "ALLOWED_CALLER_DIDS": "",
+    // Subset allowed to mutate bindings / issue verification tokens / createUnverified=true.
+    "PROVISION_CALLER_DIDS": "",
+    // Bouncer service used for cross-app list screening (e.g. kinship:support, dialer:blocked).
+    "BOUNCER_BASE_URL": "https://bouncer.bbthorson.workers.dev",
+    "BOUNCER_DID": "did:web:bouncer.bbthorson.workers.dev"
+  },
+  // Secrets (set via `wrangler secret put`):
+  //   PHONE_HASH_PEPPER     - HMAC key for phone_hash
+  //   TWILIO_AUTH_TOKEN     - X-Twilio-Signature verification
+  //   SWITCHBOARD_SIGNING_JWK - optional ES256 private JWK for outbound Bouncer service-auth
+  "triggers": {
+    "crons": ["23 * * * *"]
+  }
+}

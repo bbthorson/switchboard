@@ -1,0 +1,136 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { D1Store } from './d1-store';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const migrationSql = readFileSync(join(here, '../migrations/0001_init.sql'), 'utf8');
+
+function toSqlInput(value: unknown): SQLInputValue {
+  if (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'bigint' ||
+    value instanceof Uint8Array
+  ) {
+    return value;
+  }
+  return String(value);
+}
+
+function createSqliteD1(): D1Database {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec(migrationSql);
+
+  const makeStmt = (sql: string, params: SQLInputValue[] = []) => ({
+    bind(...values: unknown[]) {
+      return makeStmt(sql, values.map(toSqlInput));
+    },
+    async first<T = unknown>() {
+      return (db.prepare(sql).get(...params) ?? null) as T | null;
+    },
+    async all<T = unknown>() {
+      return { results: db.prepare(sql).all(...params) as T[], success: true, meta: {} as D1Meta };
+    },
+    async run() {
+      const info = db.prepare(sql).run(...params);
+      return {
+        results: [],
+        success: true,
+        meta: { changes: Number(info.changes), last_row_id: Number(info.lastInsertRowid) } as D1Meta,
+      };
+    },
+  });
+
+  return {
+    prepare(sql: string) {
+      return makeStmt(sql) as unknown as D1PreparedStatement;
+    },
+    async batch(stmts: D1PreparedStatement[]) {
+      db.exec('BEGIN');
+      try {
+        const out = [];
+        for (const s of stmts) out.push(await s.run());
+        db.exec('COMMIT');
+        return out;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    },
+  } as unknown as D1Database;
+}
+
+describe('Switchboard D1Store (node:sqlite)', () => {
+  it('supports verified + unverified rows per phone_hash and prevents sms downgrade', async () => {
+    const store = new D1Store(createSqliteD1());
+    const now = 1_700_000_000_000;
+
+    await store.bindPhone({
+      uid: 'u_owner',
+      did: 'did:plc:owner1234567890abcdef1234',
+      phoneHash: 'hash_1',
+      method: 'sms_otp',
+      verifiedAt: now,
+      now,
+    });
+    const unv = await store.ensureUnverifiedCaller('hash_1', now);
+    expect(unv.created).toBe(true);
+
+    const both = await store.getBindingsByPhoneHash('hash_1');
+    expect(both.verified?.uid).toBe('u_owner');
+    expect(both.unverified?.uid).toBe(unv.record.uid);
+
+    // carrier_stir_a must not downgrade sms_otp
+    const res = await store.bindPhone({
+      uid: 'u_owner',
+      phoneHash: 'hash_1',
+      method: 'carrier_stir_a',
+      verifiedAt: now + 1000,
+      now: now + 1000,
+    });
+    expect(res.downgradePrevented).toBe(true);
+    expect(res.record.phoneVerificationMethod).toBe('sms_otp');
+  });
+
+  it('persists screening configs, SMS opt-outs, and sweeps expired verifications', async () => {
+    const store = new D1Store(createSqliteD1());
+    const now = 1_700_000_000_000;
+
+    await store.putScreeningConfig({
+      ownerDid: 'did:plc:alice1234567890abcdef1234',
+      ownerUid: 'u_alice',
+      defaultTarget: { postId: 'p1', title: 'Alice' },
+      options: [],
+      bouncerListRules: [{ id: 'r1', action: 'allow', listKeys: ['kinship:support'] }],
+      localPhoneRules: [],
+      updatedAt: now,
+    });
+    expect((await store.getScreeningConfigByUid('u_alice'))?.bouncerListRules).toEqual([
+      { id: 'r1', action: 'allow', listKeys: ['kinship:support'] },
+    ]);
+
+    await store.setSmsOptOut('hash_x', true, now);
+    expect(await store.isSmsOptedOut('hash_x')).toBe(true);
+    await store.setSmsOptOut('hash_x', false, now + 10);
+    expect(await store.isSmsOptedOut('hash_x')).toBe(false);
+
+    await store.putCallerVerification({
+      token: 'tok_exp',
+      phoneHash: 'hash_x',
+      unverifiedUid: 'unv_1',
+      promptPostId: 'p1',
+      creatorHandle: null,
+      replyPostId: null,
+      createdAt: now,
+      expiresAt: now + 5000,
+      verifiedAt: null,
+    });
+    await store.sweepExpiredVerifications(now + 6000);
+    expect(await store.getCallerVerification('tok_exp')).toBeNull();
+  });
+});

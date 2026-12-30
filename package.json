@@ -1,0 +1,25 @@
+{
+  "name": "switchboard",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Confidence-tiered off-protocol identity (phone <-> DID), STIR/SHAKEN attestation, Twilio Voice/SMS webhooks, and Bouncer-backed call screening.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "npm run build -w @bbthorson/switchboard-shared && npm run build -w @bbthorson/switchboard-client",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "dev:switchboard": "npm run dev -w @switchboard/worker"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^4.1.11"
+  }
+}

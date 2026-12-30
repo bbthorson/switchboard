@@ -1,0 +1,58 @@
+import { D1ReplayGuard } from '@bbthorson/atproto-cf-auth/service-auth';
+import { createApp, SWITCHBOARD_SERVICE_ID } from './app';
+import { createServiceAuthVerifier, parseDidSet } from './auth/service-auth';
+import { NoopBouncerChecker } from './bouncer';
+import { D1Store } from './d1-store';
+
+export interface Env {
+  DB: D1Database;
+  PUBLIC_BASE_URL: string;
+  SWITCHBOARD_DID: string;
+  /** Comma-separated app DIDs allowed on the XRPC plane. Empty = fail closed. */
+  ALLOWED_CALLER_DIDS?: string;
+  /** Comma-separated subset allowed for privileged mutations & createUnverified=true. */
+  PROVISION_CALLER_DIDS?: string;
+  BOUNCER_BASE_URL?: string;
+  BOUNCER_DID?: string;
+  PHONE_HASH_PEPPER?: string;
+  TWILIO_AUTH_TOKEN?: string;
+  /** Local dev only: trust `x-dev-did`. Never set in production. */
+  DEV_AUTH?: string;
+}
+
+export default {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext) {
+    const store = new D1Store(env.DB);
+    const verify = createServiceAuthVerifier({
+      audience: env.SWITCHBOARD_DID,
+      serviceId: SWITCHBOARD_SERVICE_ID,
+      replay: new D1ReplayGuard(env.DB, { createTable: false }),
+    });
+    const app = createApp({
+      store,
+      allowedCallerDids: parseDidSet(env.ALLOWED_CALLER_DIDS),
+      provisionCallerDids: parseDidSet(env.PROVISION_CALLER_DIDS),
+      // Wire createHttpBouncerChecker once SWITCHBOARD_SIGNING_JWK is provisioned and
+      // Switchboard's did:web is added to Bouncer's ALLOWED_CALLER_DIDS.
+      bouncer: new NoopBouncerChecker(),
+      phoneHashPepper: env.PHONE_HASH_PEPPER,
+      twilioAuthToken: env.TWILIO_AUTH_TOKEN,
+      publicBaseUrl: env.PUBLIC_BASE_URL,
+      switchboardDid: env.SWITCHBOARD_DID,
+      verifyCaller: async (r, lxm) => {
+        if (env.DEV_AUTH === 'true') return r.headers.get('x-dev-did');
+        const result = await verify(r.headers.get('authorization'), lxm);
+        return result.ok ? result.did : null;
+      },
+    });
+    return app.fetch(req, env, ctx);
+  },
+
+  async scheduled(_event: ScheduledController, env: Env) {
+    const store = new D1Store(env.DB);
+    await Promise.all([
+      new D1ReplayGuard(env.DB, { createTable: false }).sweep(),
+      store.sweepExpiredVerifications(Date.now()),
+    ]);
+  },
+} satisfies ExportedHandler<Env>;
