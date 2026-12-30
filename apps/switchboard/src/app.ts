@@ -21,7 +21,7 @@ import {
   UnbindPhoneInputSchema,
   VerifyCallerTokenInputSchema,
   VerifyOtpInputSchema,
-} from '@bbthorson/switchboard-shared';
+} from '@phonicfactory/switchboard-shared';
 import { type Context, Hono } from 'hono';
 import { z } from 'zod';
 import { deriveLxmFromUrl } from './auth/signing-key';

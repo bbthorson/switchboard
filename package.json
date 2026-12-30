@@ -13,7 +13,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "npm run build -w @bbthorson/switchboard-shared && npm run build -w @bbthorson/switchboard-client",
+    "build": "npm run build -w @phonicfactory/switchboard-shared && npm run build -w @phonicfactory/switchboard-client",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "dev:switchboard": "npm run dev -w @switchboard/worker"

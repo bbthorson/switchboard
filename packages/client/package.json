@@ -1,11 +1,11 @@
 {
-  "name": "@bbthorson/switchboard-client",
+  "name": "@phonicfactory/switchboard-client",
   "version": "0.2.0",
   "description": "Typed, framework-free XRPC client for Switchboard using POST JSON bodies and service-auth.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/bbthorson/switchboard.git",
+    "url": "git+https://github.com/phonicfactory/switchboard.git",
     "directory": "packages/client"
   },
   "type": "module",
@@ -37,7 +37,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@bbthorson/switchboard-shared": "^0.2.0"
+    "@phonicfactory/switchboard-shared": "^0.2.0"
   },
   "peerDependencies": {
     "zod": "^4.0.0"

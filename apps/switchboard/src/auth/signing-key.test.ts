@@ -1,5 +1,5 @@
 import { parseMultikey, formatDidKey } from '@atproto/crypto';
-import { verifyServiceAuth } from '@bbthorson/atproto-cf-auth/service-auth';
+import { verifyServiceAuth } from '@phonicfactory/atproto-cf-auth/service-auth';
 import { describe, expect, it } from 'vitest';
 import { loadSigningKey } from './signing-key';
 
@@ -9,7 +9,7 @@ describe('loadSigningKey', () => {
     const jwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
     const iss = 'did:web:switchboard.example';
     const aud = 'did:web:bouncer.example';
-    const lxm = 'org.phonicfactory.bouncer.checkListMembership';
+    const lxm = 'com.phonicfactory.bouncer.checkListMembership';
 
     const loaded = await loadSigningKey({ jwkJson: JSON.stringify(jwk), iss, aud });
     expect(loaded.publicKeyMultibase.startsWith('z')).toBe(true);

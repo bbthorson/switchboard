@@ -5,7 +5,7 @@ import {
   parseStirVerstat,
   type ResolveOffProtocolIdentityInput,
   type ScreeningDecision,
-} from '@bbthorson/switchboard-shared';
+} from '@phonicfactory/switchboard-shared';
 import type { BouncerChecker } from './bouncer';
 import { hashPhone } from './phone-hash';
 import type { ScreeningConfigRecord, SwitchboardStore } from './store';

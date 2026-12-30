@@ -3,10 +3,10 @@ import {
   verifyServiceAuth,
   type ReplayGuard,
   type ServiceAuthFailure,
-} from '@bbthorson/atproto-cf-auth/service-auth';
+} from '@phonicfactory/atproto-cf-auth/service-auth';
 
 /**
- * Thin Switchboard adapter over `@bbthorson/atproto-cf-auth/service-auth`.
+ * Thin Switchboard adapter over `@phonicfactory/atproto-cf-auth/service-auth`.
  * Imports strictly from `/service-auth` so OAuth deps stay out of the Worker bundle.
  */
 export const MAX_TOKEN_LIFETIME_S = 60 * 60;

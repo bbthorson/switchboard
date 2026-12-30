@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const BOUNCER_CHECK_LIST_METHOD = 'org.phonicfactory.bouncer.checkListMembership';
+const BOUNCER_CHECK_LIST_METHOD = 'com.phonicfactory.bouncer.checkListMembership';
 
 const BouncerCheckResponseSchema = z.object({
   matched: z.boolean(),

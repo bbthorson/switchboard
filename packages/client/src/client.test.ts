@@ -1,4 +1,4 @@
-import { SWITCHBOARD_METHOD } from '@bbthorson/switchboard-shared';
+import { SWITCHBOARD_METHOD } from '@phonicfactory/switchboard-shared';
 import { describe, expect, it, vi } from 'vitest';
 import { createServiceAuthSwitchboardTransport, SwitchboardClient, SwitchboardError } from './index';
 
