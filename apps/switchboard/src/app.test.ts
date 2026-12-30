@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { SWITCHBOARD_METHOD } from '@phonicfactory/switchboard-shared';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp, type RecordingCompleteEvent } from './app';
@@ -37,6 +38,7 @@ function makeApp(opts: {
   probePlayableAudio?: (url: string) => Promise<boolean>;
   onRecordingComplete?: (event: RecordingCompleteEvent) => Promise<void>;
   now?: () => Date;
+  twilioAuthToken?: string;
 } = {}) {
   const store = new MemoryStore();
   const app = createApp({
@@ -56,11 +58,63 @@ function makeApp(opts: {
     publicBaseUrl: 'https://switchboard.example',
     switchboardDid: 'did:web:switchboard.example',
     now: opts.now,
+    twilioAuthToken: opts.twilioAuthToken,
   });
   return { app, store };
 }
 
+/** A form POST signed as Twilio signs it: full URL with query, then sorted params. */
+function twilioPost(path: string, params: Record<string, string>, signedPath = path) {
+  const data = Object.keys(params)
+    .sort()
+    .reduce((s, k) => s + k + params[k], `https://switchboard.example${signedPath}`);
+  return new Request(`https://switchboard.example${path}`, {
+    method: 'POST',
+    headers: { 'x-twilio-signature': createHmac('sha1', 'tw-token').update(data).digest('base64') },
+    body: new URLSearchParams(params),
+  });
+}
+
 describe('Switchboard app', () => {
+  it('accepts a signed call from greeting to recording, and rejects altered addresses', async () => {
+    const onRecordingComplete = vi.fn(async () => {});
+    const { app } = makeApp({ twilioAuthToken: 'tw-token', onRecordingComplete });
+    const target = { postId: 'p_show', title: 'The Show' };
+    const put = await app.request(
+      xrpc(SWITCHBOARD_METHOD.putScreeningConfig),
+      jsonPost(
+        { ownerDid: ALICE_DID, defaultTarget: target, options: [{ ...target, extension: '1' }], forwardedPhone: '+15551112222' },
+        VOXPOP_APP,
+      ),
+    );
+    expect(put.status).toBe(200);
+
+    const call = { From: '+15559998888', To: '+15550001111', ForwardedFrom: '+15551112222' };
+    const actionUrl = (xml: string, tag: string) =>
+      new RegExp(`<${tag}[^>]* action="([^"]+)"`).exec(xml)![1]!.replaceAll('&amp;', '&');
+
+    const voice = await app.request(twilioPost('/webhooks/twilio/voice', call));
+    expect(voice.status).toBe(200);
+    const menuPath = actionUrl(await voice.text(), 'Gather');
+    expect(menuPath).toContain('?ownerDid=');
+
+    const menu = await app.request(twilioPost(menuPath, { ...call, Digits: '1' }));
+    expect(menu.status).toBe(200);
+    const recordPath = actionUrl(await menu.text(), 'Record');
+
+    const recording = { ...call, RecordingUrl: 'https://api.twilio.com/RE1', RecordingSid: 'RE1' };
+    expect((await app.request(twilioPost(recordPath, recording))).status).toBe(200);
+    expect(onRecordingComplete).toHaveBeenCalledTimes(1);
+
+    // Signed for one owner, sent for another.
+    const altered = recordPath.replace(encodeURIComponent(ALICE_DID), encodeURIComponent(BOB_DID));
+    expect(altered).not.toBe(recordPath);
+    expect((await app.request(twilioPost(altered, recording, recordPath))).status).toBe(403);
+    // Signature that leaves the query out.
+    expect((await app.request(twilioPost(recordPath, recording, '/webhooks/twilio/record'))).status).toBe(403);
+    expect(onRecordingComplete).toHaveBeenCalledTimes(1);
+  });
+
   it('serves /health and /.well-known/did.json', async () => {
     const { app } = makeApp();
     expect((await app.request('/health')).status).toBe(200);
