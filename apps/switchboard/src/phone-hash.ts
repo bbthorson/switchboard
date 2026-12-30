@@ -1,4 +1,4 @@
-import { normalizeE164 } from '@bbthorson/switchboard-shared';
+import { normalizeE164 } from '@phonicfactory/switchboard-shared';
 
 function toHex(buf: ArrayBuffer): string {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');

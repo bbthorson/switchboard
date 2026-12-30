@@ -2,7 +2,7 @@
  * Centralized NSID registry for Switchboard (Jobs 2 + 3: telecom & off-protocol identity).
  * Every XRPC method path and service-auth `lxm` claim originates here.
  */
-export const SWITCHBOARD_NS = 'org.phonicfactory.switchboard';
+export const SWITCHBOARD_NS = 'com.phonicfactory.switchboard';
 
 /** Service identifier advertised in `/.well-known/did.json` (`<did>#switchboard`). */
 export const SWITCHBOARD_SERVICE_ID = 'switchboard';

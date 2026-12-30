@@ -6,7 +6,7 @@ import {
   ScreeningCallbackConfigSchema,
   VoicemailRoutingOptionSchema,
   VoicemailRoutingTargetSchema,
-} from '@bbthorson/switchboard-shared';
+} from '@phonicfactory/switchboard-shared';
 import { z } from 'zod';
 import {
   type BindPhoneParams,

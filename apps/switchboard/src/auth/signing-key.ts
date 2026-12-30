@@ -3,7 +3,7 @@ import {
   createServiceAuthSigner,
   importPrivateKeyJwk,
   type ServiceAuthSigner,
-} from '@bbthorson/atproto-cf-auth/service-auth';
+} from '@phonicfactory/atproto-cf-auth/service-auth';
 import { z } from 'zod';
 
 const P256JwkSchema = z.object({

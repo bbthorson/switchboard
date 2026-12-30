@@ -16,8 +16,8 @@ import {
 } from './index';
 
 describe('switchboard shared', () => {
-  it('uses org.phonicfactory.switchboard.* root for all methods', () => {
-    expect(SWITCHBOARD_NS).toBe('org.phonicfactory.switchboard');
+  it('uses com.phonicfactory.switchboard.* root for all methods', () => {
+    expect(SWITCHBOARD_NS).toBe('com.phonicfactory.switchboard');
     for (const method of Object.values(SWITCHBOARD_METHOD)) {
       expect(method.startsWith(`${SWITCHBOARD_NS}.`)).toBe(true);
     }

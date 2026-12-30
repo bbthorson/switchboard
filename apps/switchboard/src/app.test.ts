@@ -1,4 +1,4 @@
-import { SWITCHBOARD_METHOD } from '@bbthorson/switchboard-shared';
+import { SWITCHBOARD_METHOD } from '@phonicfactory/switchboard-shared';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp, type RecordingCompleteEvent } from './app';
 import type { BouncerChecker } from './bouncer';

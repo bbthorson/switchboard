@@ -1,15 +1,15 @@
 name: Release
 
 # Publishes Switchboard's public npm packages via GitHub OIDC Trusted Publishing:
-#   - @bbthorson/switchboard-shared  (tag: shared-v<version>)
-#   - @bbthorson/switchboard-client  (tag: client-v<version>)
+#   - @phonicfactory/switchboard-shared  (tag: shared-v<version>)
+#   - @phonicfactory/switchboard-client  (tag: client-v<version>)
 #
 # One-time setup per new package name:
 #   1. Publish once from a logged-in shell:
-#        npm publish -w @bbthorson/switchboard-shared --access public
-#        npm publish -w @bbthorson/switchboard-client --access public
+#        npm publish -w @phonicfactory/switchboard-shared --access public
+#        npm publish -w @phonicfactory/switchboard-client --access public
 #   2. On npmjs.com -> package -> Settings -> Trusted Publisher -> GitHub Actions:
-#        Repository:    bbthorson/switchboard
+#        Repository:    phonicfactory/switchboard
 #        Workflow file: release.yml
 
 on:

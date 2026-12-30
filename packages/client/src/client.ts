@@ -46,7 +46,7 @@ import {
   type VerifyOtpInput,
   type VerifyOtpOutput,
   VerifyOtpOutputSchema,
-} from '@bbthorson/switchboard-shared';
+} from '@phonicfactory/switchboard-shared';
 import type { z } from 'zod';
 import { parseXrpcError, SwitchboardError, type SwitchboardTransport } from './transport';
 

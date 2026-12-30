@@ -7,7 +7,7 @@ import type {
   ScreeningConfig,
   VoicemailRoutingOption,
   VoicemailRoutingTarget,
-} from '@bbthorson/switchboard-shared';
+} from '@phonicfactory/switchboard-shared';
 
 export interface PhoneBindingRecord {
   uid: string;

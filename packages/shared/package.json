@@ -1,11 +1,11 @@
 {
-  "name": "@bbthorson/switchboard-shared",
+  "name": "@phonicfactory/switchboard-shared",
   "version": "0.2.0",
   "description": "Centralized NSIDs, Zod schemas, and pure STIR/SHAKEN and confidence helpers for Switchboard — off-protocol identity and telecom bridge.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/bbthorson/switchboard.git",
+    "url": "git+https://github.com/phonicfactory/switchboard.git",
     "directory": "packages/shared"
   },
   "type": "module",

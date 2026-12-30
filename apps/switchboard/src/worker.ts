@@ -1,4 +1,4 @@
-import { D1ReplayGuard } from '@bbthorson/atproto-cf-auth/service-auth';
+import { D1ReplayGuard } from '@phonicfactory/atproto-cf-auth/service-auth';
 import { createApp, SWITCHBOARD_SERVICE_ID } from './app';
 import { createServiceAuthVerifier, parseDidSet } from './auth/service-auth';
 import { loadSigningKey } from './auth/signing-key';

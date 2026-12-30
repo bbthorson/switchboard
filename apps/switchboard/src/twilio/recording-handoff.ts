@@ -1,4 +1,4 @@
-import { maskPhoneNumber, normalizeE164 } from '@bbthorson/switchboard-shared';
+import { maskPhoneNumber, normalizeE164 } from '@phonicfactory/switchboard-shared';
 import type { RecordingCompleteEvent } from '../app';
 import { deriveLxmFromUrl } from '../auth/signing-key';
 import { hashPhone } from '../phone-hash';

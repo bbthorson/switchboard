@@ -1,4 +1,4 @@
-import type { CallAction, VoicemailRoutingOption } from '@bbthorson/switchboard-shared';
+import type { CallAction, VoicemailRoutingOption } from '@phonicfactory/switchboard-shared';
 
 function escapeXml(value: string): string {
   return value
