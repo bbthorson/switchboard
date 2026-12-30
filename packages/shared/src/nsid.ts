@@ -17,6 +17,7 @@ export const SWITCHBOARD_METHOD = {
   bindPhone: `${SWITCHBOARD_NS}.bindPhone`,
   unbindPhone: `${SWITCHBOARD_NS}.unbindPhone`,
   issueCallerVerification: `${SWITCHBOARD_NS}.issueCallerVerification`,
+  getCallerVerification: `${SWITCHBOARD_NS}.getCallerVerification`,
   verifyCallerToken: `${SWITCHBOARD_NS}.verifyCallerToken`,
 
   // Job 3: Call screening, routing & telecom
@@ -25,6 +26,8 @@ export const SWITCHBOARD_METHOD = {
   getScreeningConfig: `${SWITCHBOARD_NS}.getScreeningConfig`,
   lookupPhone: `${SWITCHBOARD_NS}.lookupPhone`,
   sendSms: `${SWITCHBOARD_NS}.sendSms`,
+  sendOtp: `${SWITCHBOARD_NS}.sendOtp`,
+  verifyOtp: `${SWITCHBOARD_NS}.verifyOtp`,
   provisionNumber: `${SWITCHBOARD_NS}.provisionNumber`,
   releaseNumber: `${SWITCHBOARD_NS}.releaseNumber`,
   placeCall: `${SWITCHBOARD_NS}.placeCall`,

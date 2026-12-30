@@ -4,6 +4,7 @@ import { createApp, type RecordingCompleteEvent } from './app';
 import type { BouncerChecker } from './bouncer';
 import { MemoryStore } from './store';
 import type { TwilioRestClient } from './twilio/rest';
+import type { TwilioVerifyClient } from './twilio/verify';
 
 async function readJson<T = Record<string, unknown>>(res: Response): Promise<T> {
   return (await res.json()) as T;
@@ -29,6 +30,9 @@ function makeApp(opts: {
   provisionCallerDids?: ReadonlySet<string>;
   bouncer?: BouncerChecker;
   twilioClient?: TwilioRestClient;
+  verifyClient?: TwilioVerifyClient;
+  signCallback?: (opts: { audienceDid: string; lxm?: string }) => Promise<string>;
+  callbackFetch?: typeof globalThis.fetch;
   allowedCallingCodes?: string;
   probePlayableAudio?: (url: string) => Promise<boolean>;
   onRecordingComplete?: (event: RecordingCompleteEvent) => Promise<void>;
@@ -42,6 +46,9 @@ function makeApp(opts: {
     provisionCallerDids: opts.provisionCallerDids ?? new Set([VOXPOP_APP]),
     bouncer: opts.bouncer,
     twilioClient: opts.twilioClient,
+    verifyClient: opts.verifyClient,
+    signCallback: opts.signCallback,
+    callbackFetch: opts.callbackFetch,
     allowedCallingCodes: opts.allowedCallingCodes,
     probePlayableAudio: opts.probePlayableAudio ?? (async () => true),
     onRecordingComplete: opts.onRecordingComplete,
@@ -400,5 +407,229 @@ describe('Switchboard app', () => {
       jsonPost({ sid: 'PN_ALICE', ownerDid: ALICE_DID }, VOXPOP_APP),
     );
     expect(await okRel.json()).toEqual({ released: true });
+  });
+
+  it('supports ForwardedFrom routing, custom allowBypassAction, recordMaxLengthSeconds, and verify-callback', async () => {
+    const callbacks: { url: string; auth: string | null; body: Record<string, unknown> }[] = [];
+    const callbackFetch = vi.fn<typeof fetch>(async (url, init) => {
+      callbacks.push({
+        url: String(url),
+        auth: new Headers(init?.headers).get('authorization'),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    const signCallback = vi.fn(async ({ audienceDid, lxm }: { audienceDid: string; lxm?: string }) => `jwt:${audienceDid}:${lxm ?? ''}`);
+    const { app } = makeApp({ signCallback, callbackFetch });
+
+    await app.request(
+      xrpc(SWITCHBOARD_METHOD.putScreeningConfig),
+      jsonPost(
+        {
+          ownerDid: ALICE_DID,
+          ownerUid: 'u_alice',
+          defaultTarget: { postId: 'p_alice', title: 'Alice Line' },
+          localPhoneRules: [{ id: 'vip', action: 'allow', e164: '+15551112222' }],
+          allowBypassAction: [{ type: 'dial', to: '+15550004444', timeoutSeconds: 20 }],
+          recordMaxLengthSeconds: 60,
+          forwardedPhone: '+15553334444',
+          callback: {
+            audienceDid: 'did:web:did.voxpop.audio',
+            verificationUrl: 'https://voxpop.audio/xrpc/audio.voxpop.verifyCallback',
+          },
+        },
+        DIALER_APP,
+      ),
+    );
+
+    // ForwardedFrom routes to Alice and respects recordMaxLengthSeconds
+    const fwdCall = await app.request('/webhooks/twilio/voice', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'From=%2B15559990000&To=%2B15558887777&ForwardedFrom=%2B15553334444',
+    });
+    const fwdXml = await fwdCall.text();
+    expect(fwdXml).toContain('Alice Line');
+    expect(fwdXml).toContain('maxLength="60"');
+
+    // allow_bypass with STIR A compiles allowBypassAction DSL into TwiML
+    const vipCall = await app.request(`/webhooks/twilio/voice?ownerDid=${encodeURIComponent(ALICE_DID)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'From=%2B15551112222&StirVerstat=TN-Validation-Passed-A',
+    });
+    expect(await vipCall.text()).toContain('<Dial timeout="20"><Number>+15550004444</Number></Dial>');
+
+    // verify-callback succeeds when ForwardedFrom matches
+    const okVerify = await app.request('/webhooks/twilio/verify-callback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'Called=%2B15558887777&ForwardedFrom=%2B15553334444',
+    });
+    expect(okVerify.status).toBe(200);
+    expect(callbacks[0]).toEqual({
+      url: 'https://voxpop.audio/xrpc/audio.voxpop.verifyCallback',
+      auth: 'Bearer jwt:did:web:did.voxpop.audio:audio.voxpop.verifyCallback',
+      body: { ownerDid: ALICE_DID, ownerUid: 'u_alice', verified: true },
+    });
+
+    // verify-callback reports failure when ForwardedFrom mismatches
+    await app.request(`/webhooks/twilio/verify-callback?ownerDid=${encodeURIComponent(ALICE_DID)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'Called=%2B15558887777&ForwardedFrom=%2B15550000000',
+    });
+    expect(callbacks[1]?.body).toEqual({
+      ownerDid: ALICE_DID,
+      ownerUid: 'u_alice',
+      verified: false,
+      failureReason: 'forwarded_from_mismatch',
+    });
+  });
+
+  it('handles getCallerVerification preview and inbound SMS YES confirmation callback', async () => {
+    const now = new Date('2026-12-30T00:00:00.000Z');
+    const smsCallbacks: Record<string, unknown>[] = [];
+    const callbackFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      smsCallbacks.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response('{}', { status: 200 });
+    });
+    const signCallback = vi.fn(async () => 'sms-jwt');
+    const { app, store } = makeApp({ now: () => now, callbackFetch, signCallback });
+
+    await app.request(
+      xrpc(SWITCHBOARD_METHOD.putScreeningConfig),
+      jsonPost(
+        {
+          ownerDid: ALICE_DID,
+          defaultTarget: null,
+          callback: {
+            audienceDid: 'did:web:did.voxpop.audio',
+            smsConfirmUrl: 'https://voxpop.audio/api/sms-confirm',
+          },
+        },
+        DIALER_APP,
+      ),
+    );
+
+    const issued = await readJson<{ suppressed: boolean; token: string }>(
+      await app.request(
+        xrpc(SWITCHBOARD_METHOD.issueCallerVerification),
+        jsonPost(
+          {
+            phone: '+15554445555',
+            unverifiedUid: 'unv_caller_1',
+            promptPostId: 'prompt_1',
+            creatorHandle: 'alice.bsky.social',
+            replyPostId: 'reply_1',
+            ownerDid: ALICE_DID,
+          },
+          VOXPOP_APP,
+        ),
+      ),
+    );
+    expect(issued.suppressed).toBe(false);
+
+    // Read-only preview returns pending without consuming token
+    const preview1 = await readJson(
+      await app.request(xrpc(SWITCHBOARD_METHOD.getCallerVerification), jsonPost({ token: issued.token }, DIALER_APP)),
+    );
+    expect(preview1).toEqual({
+      status: 'pending',
+      creatorHandle: 'alice.bsky.social',
+      promptPostId: 'prompt_1',
+      replyPostId: 'reply_1',
+    });
+
+    // SMS YES confirms verification, upgrades binding to sms_confirmation, and posts signed callback
+    const smsRes = await app.request('/webhooks/twilio/sms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'From=%2B15554445555&Body=YES',
+    });
+    expect(await smsRes.text()).toContain('Thank you! Your phone number has been verified.');
+    expect(smsCallbacks).toEqual([
+      {
+        uid: 'unv_caller_1',
+        promptPostId: 'prompt_1',
+        replyPostId: 'reply_1',
+        verifiedAt: now.toISOString(),
+      },
+    ]);
+    const binding = await store.getBindingByUid('unv_caller_1');
+    expect(binding?.phoneVerificationMethod).toBe('sms_confirmation');
+
+    // Preview now reports verified
+    const preview2 = await readJson(
+      await app.request(xrpc(SWITCHBOARD_METHOD.getCallerVerification), jsonPost({ token: issued.token }, DIALER_APP)),
+    );
+    expect(preview2.status).toBe('verified');
+  });
+
+  it('handles sendOtp and verifyOtp with geo-allowlist, providerCode errors, and atomic sms_otp binding', async () => {
+    const { TwilioVerifyError } = await import('./twilio/verify');
+    const verifyClient: TwilioVerifyClient = {
+      sendVerification: vi.fn(async ({ to }: { to: string }) => {
+        if (to === '+15550006020') {
+          throw new TwilioVerifyError(400, 60205, 'SMS is not supported by landline phone number');
+        }
+        return { status: 'pending' };
+      }),
+      checkVerification: vi.fn(async ({ code }: { code: string }) =>
+        code === '123456' ? { approved: true, status: 'approved' } : { approved: false, status: 'pending' },
+      ),
+    };
+    const { app, store } = makeApp({ verifyClient });
+
+    // Non-provision caller denied
+    const denied = await app.request(
+      xrpc(SWITCHBOARD_METHOD.sendOtp),
+      jsonPost({ to: '+15551234567' }, DIALER_APP),
+    );
+    expect(denied.status).toBe(403);
+
+    // Geo-blocked destination
+    const geo = await app.request(
+      xrpc(SWITCHBOARD_METHOD.sendOtp),
+      jsonPost({ to: '+442079460958' }, VOXPOP_APP),
+    );
+    expect(geo.status).toBe(403);
+    expect((await readJson<{ error: string }>(geo)).error).toBe('GeoBlocked');
+
+    // Provider error preserves numeric providerCode
+    const landline = await app.request(
+      xrpc(SWITCHBOARD_METHOD.sendOtp),
+      jsonPost({ to: '+15550006020' }, VOXPOP_APP),
+    );
+    expect(landline.status).toBe(400);
+    expect(await readJson(landline)).toMatchObject({
+      error: 'VerifyError',
+      providerCode: 60205,
+    });
+
+    // Success sendOtp
+    const sent = await app.request(
+      xrpc(SWITCHBOARD_METHOD.sendOtp),
+      jsonPost({ to: '+15551234567', channel: 'sms' }, VOXPOP_APP),
+    );
+    expect(await readJson(sent)).toEqual({ status: 'pending' });
+
+    // Wrong code does not bind
+    const badCode = await app.request(
+      xrpc(SWITCHBOARD_METHOD.verifyOtp),
+      jsonPost({ to: '+15551234567', code: '000000', bind: { uid: 'u_otp', did: ALICE_DID } }, VOXPOP_APP),
+    );
+    expect(await readJson(badCode)).toEqual({ approved: false, status: 'pending' });
+    expect(await store.getBindingByUid('u_otp')).toBeNull();
+
+    // Approved code atomically binds with sms_otp
+    const goodCode = await app.request(
+      xrpc(SWITCHBOARD_METHOD.verifyOtp),
+      jsonPost({ to: '+15551234567', code: '123456', bind: { uid: 'u_otp', did: ALICE_DID } }, VOXPOP_APP),
+    );
+    const goodJson = await readJson<{ approved: boolean; status: string; binding?: { verificationMethod: string } }>(goodCode);
+    expect(goodJson.approved).toBe(true);
+    expect(goodJson.binding?.verificationMethod).toBe('sms_otp');
+    expect((await store.getBindingByUid('u_otp'))?.phoneVerificationMethod).toBe('sms_otp');
   });
 });

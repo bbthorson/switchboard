@@ -1,4 +1,4 @@
-import type { VoicemailRoutingOption } from '@bbthorson/switchboard-shared';
+import type { CallAction, VoicemailRoutingOption } from '@bbthorson/switchboard-shared';
 
 function escapeXml(value: string): string {
   return value
@@ -11,6 +11,56 @@ function escapeXml(value: string): string {
 
 function spellDigits(extension: string): string {
   return extension.split('').join(' ');
+}
+
+function renderCallAction(action: CallAction): string {
+  switch (action.type) {
+    case 'say':
+      return `<Say>${escapeXml(action.text)}</Say>`;
+    case 'play':
+      return `<Play>${escapeXml(action.url)}</Play>`;
+    case 'gather': {
+      const attrs = ['input="dtmf"', `action="${escapeXml(action.actionUrl)}"`, 'method="POST"'];
+      if (action.numDigits !== undefined) attrs.push(`numDigits="${action.numDigits}"`);
+      if (action.finishOnKey !== undefined) attrs.push(`finishOnKey="${escapeXml(action.finishOnKey)}"`);
+      if (action.timeoutSeconds !== undefined) attrs.push(`timeout="${action.timeoutSeconds}"`);
+      const inner = action.actions.map(renderCallAction).join('');
+      return `<Gather ${attrs.join(' ')}>${inner}</Gather>`;
+    }
+    case 'record': {
+      const attrs = [`maxLength="${action.maxLengthSeconds}"`, `playBeep="${action.playBeep === false ? 'false' : 'true'}"`];
+      if (action.actionUrl) attrs.push(`action="${escapeXml(action.actionUrl)}"`);
+      return `<Record ${attrs.join(' ')}/>`;
+    }
+    case 'dial': {
+      const attrs: string[] = [];
+      if (action.callerId) attrs.push(`callerId="${escapeXml(action.callerId)}"`);
+      if (action.timeoutSeconds !== undefined) attrs.push(`timeout="${action.timeoutSeconds}"`);
+      const attrStr = attrs.length > 0 ? ` ${attrs.join(' ')}` : '';
+      const target = /^sip:/i.test(action.to.trim())
+        ? `<Sip>${escapeXml(action.to)}</Sip>`
+        : `<Number>${escapeXml(action.to)}</Number>`;
+      return `<Dial${attrStr}>${target}</Dial>`;
+    }
+    case 'stream': {
+      const entries = action.parameters ? Object.entries(action.parameters) : [];
+      if (entries.length === 0) {
+        return `<Connect><Stream url="${escapeXml(action.url)}"/></Connect>`;
+      }
+      const params = entries
+        .map(([k, v]) => `<Parameter name="${escapeXml(k)}" value="${escapeXml(v)}"/>`)
+        .join('');
+      return `<Connect><Stream url="${escapeXml(action.url)}">${params}</Stream></Connect>`;
+    }
+    case 'reject':
+      return `<Reject reason="${action.reason === 'busy' ? 'busy' : 'rejected'}"/>`;
+    case 'hangup':
+      return '<Hangup/>';
+  }
+}
+
+export function compileCallActionsToTwiml(actions: CallAction[]): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><Response>${actions.map(renderCallAction).join('')}</Response>`;
 }
 
 export function twimlReject(): string {

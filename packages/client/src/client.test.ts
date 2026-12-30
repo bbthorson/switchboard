@@ -103,4 +103,76 @@ describe('SwitchboardClient', () => {
       (await client.placeCall({ to: '+15551234567', callbackUrl: 'https://example.com/twiml' })).callSid,
     ).toBe('CA123');
   });
+
+  it('calls getCallerVerification, sendOtp, verifyOtp and preserves providerCode on error', async () => {
+    const responses: Record<string, { status: number; body: unknown }> = {
+      [SWITCHBOARD_METHOD.getCallerVerification]: {
+        status: 200,
+        body: { status: 'pending', creatorHandle: 'alice.bsky.social', promptPostId: 'p1', replyPostId: 'r1' },
+      },
+      [SWITCHBOARD_METHOD.sendOtp]: {
+        status: 200,
+        body: { status: 'pending' },
+      },
+      [SWITCHBOARD_METHOD.verifyOtp]: {
+        status: 200,
+        body: {
+          approved: true,
+          status: 'approved',
+          binding: {
+            uid: 'u_alice',
+            did: 'did:plc:alice1234567890abcdef1234',
+            verificationMethod: 'sms_otp',
+            verifiedAt: '2026-12-30T00:00:00.000Z',
+            downgradePrevented: false,
+          },
+        },
+      },
+    };
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      const lxm = String(url).split('/xrpc/')[1] ?? '';
+      const r = responses[lxm]!;
+      return new Response(JSON.stringify(r.body), { status: r.status });
+    });
+    const client = new SwitchboardClient({
+      transport: createServiceAuthSwitchboardTransport({
+        baseUrl: 'https://switchboard.example',
+        getToken: async () => 'tok',
+        fetchImpl,
+      }),
+    });
+
+    const preview = await client.getCallerVerification({ token: 'tok_1' });
+    expect(preview).toEqual({
+      status: 'pending',
+      creatorHandle: 'alice.bsky.social',
+      promptPostId: 'p1',
+      replyPostId: 'r1',
+    });
+    expect((await client.sendOtp({ to: '+15551234567', channel: 'sms' })).status).toBe('pending');
+    const verified = await client.verifyOtp({
+      to: '+15551234567',
+      code: '123456',
+      bind: { uid: 'u_alice', did: 'did:plc:alice1234567890abcdef1234' },
+    });
+    expect(verified.approved).toBe(true);
+    expect(verified.binding?.verificationMethod).toBe('sms_otp');
+
+    const errClient = new SwitchboardClient({
+      transport: createServiceAuthSwitchboardTransport({
+        baseUrl: 'https://switchboard.example',
+        getToken: async () => 'tok',
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ error: 'VerifyError', message: 'Invalid number', providerCode: 60200 }), {
+            status: 400,
+          }),
+      }),
+    });
+    await expect(errClient.sendOtp({ to: '+15551234567' })).rejects.toMatchObject({
+      name: 'SwitchboardError',
+      status: 400,
+      code: 'VerifyError',
+      providerCode: 60200,
+    });
+  });
 });

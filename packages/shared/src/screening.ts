@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CallActionSchema } from './call-actions';
 import { DidSchema } from './identity';
 
 export const LIST_KEY_RE = /^[a-z][a-z0-9-]{0,31}:[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -80,6 +81,17 @@ export const VoicemailRoutingOptionSchema = VoicemailRoutingTargetSchema.extend(
 });
 export type VoicemailRoutingOption = z.infer<typeof VoicemailRoutingOptionSchema>;
 
+const HttpsUrlSchema = z.string().url().refine((u) => u.startsWith('https://'), 'URL must use https://');
+
+export const ScreeningCallbackConfigSchema = z.object({
+  audienceDid: DidSchema,
+  recordingUrl: HttpsUrlSchema.optional(),
+  verificationUrl: HttpsUrlSchema.optional(),
+  smsConfirmUrl: HttpsUrlSchema.optional(),
+  includeCallerE164: z.boolean().optional(),
+});
+export type ScreeningCallbackConfig = z.infer<typeof ScreeningCallbackConfigSchema>;
+
 export const ScreeningConfigSchema = z.object({
   ownerDid: DidSchema,
   ownerUid: z.string().min(1).max(128).optional(),
@@ -87,6 +99,10 @@ export const ScreeningConfigSchema = z.object({
   options: z.array(VoicemailRoutingOptionSchema),
   bouncerListRules: z.array(BouncerListRuleSchema),
   localPhoneRules: z.array(LocalPhoneRuleSchema),
+  allowBypassAction: z.array(CallActionSchema).optional(),
+  recordMaxLengthSeconds: z.number().int().min(1).max(3600).optional(),
+  forwardedPhoneHash: z.string().min(1).max(128).optional(),
+  callback: ScreeningCallbackConfigSchema.optional(),
   updatedAt: z.iso.datetime({ offset: true }),
 });
 export type ScreeningConfig = z.infer<typeof ScreeningConfigSchema>;
@@ -98,6 +114,11 @@ export const PutScreeningConfigInputSchema = z.object({
   options: z.array(VoicemailRoutingOptionSchema).max(32).default([]),
   bouncerListRules: z.array(BouncerListRuleSchema).max(32).default([]),
   localPhoneRules: z.array(LocalPhoneRuleInputSchema).max(256).default([]),
+  allowBypassAction: z.array(CallActionSchema).max(16).optional(),
+  recordMaxLengthSeconds: z.number().int().min(1).max(3600).optional(),
+  forwardedPhone: z.string().min(1).max(64).optional(),
+  forwardedPhoneHash: z.string().min(1).max(128).optional(),
+  callback: ScreeningCallbackConfigSchema.optional(),
 });
 export type PutScreeningConfigInput = z.infer<typeof PutScreeningConfigInputSchema>;
 

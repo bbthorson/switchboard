@@ -1,7 +1,9 @@
 import {
   BouncerListRuleSchema,
+  CallActionSchema,
   LocalPhoneRuleSchema,
   PhoneVerificationMethodSchema,
+  ScreeningCallbackConfigSchema,
   VoicemailRoutingOptionSchema,
   VoicemailRoutingTargetSchema,
 } from '@bbthorson/switchboard-shared';
@@ -58,6 +60,7 @@ const VerificationRow = z.object({
   prompt_post_id: z.string(),
   creator_handle: z.string().nullable(),
   reply_post_id: z.string().nullable(),
+  owner_did: z.string().nullable().optional(),
   created_at: z.number(),
   expires_at: z.number(),
   verified_at: z.number().nullable(),
@@ -70,6 +73,10 @@ const ScreeningRow = z.object({
   options_json: z.string(),
   bouncer_list_rules_json: z.string(),
   local_phone_rules_json: z.string(),
+  allow_bypass_action_json: z.string().nullable().optional(),
+  record_max_length_seconds: z.number().nullable().optional(),
+  forwarded_phone_hash: z.string().nullable().optional(),
+  callback_json: z.string().nullable().optional(),
   updated_at: z.number(),
 });
 
@@ -98,6 +105,7 @@ function toVerification(row: unknown): CallerVerificationRecord {
     promptPostId: r.prompt_post_id,
     creatorHandle: r.creator_handle,
     replyPostId: r.reply_post_id,
+    ownerDid: r.owner_did ?? null,
     createdAt: r.created_at,
     expiresAt: r.expires_at,
     verifiedAt: r.verified_at,
@@ -113,6 +121,12 @@ function toConfig(row: unknown): ScreeningConfigRecord {
     options: z.array(VoicemailRoutingOptionSchema).parse(JSON.parse(r.options_json)),
     bouncerListRules: z.array(BouncerListRuleSchema).parse(JSON.parse(r.bouncer_list_rules_json)),
     localPhoneRules: z.array(LocalPhoneRuleSchema).parse(JSON.parse(r.local_phone_rules_json)),
+    allowBypassAction: r.allow_bypass_action_json
+      ? z.array(CallActionSchema).parse(JSON.parse(r.allow_bypass_action_json))
+      : null,
+    recordMaxLengthSeconds: r.record_max_length_seconds ?? null,
+    forwardedPhoneHash: r.forwarded_phone_hash ?? null,
+    callback: r.callback_json ? ScreeningCallbackConfigSchema.parse(JSON.parse(r.callback_json)) : null,
     updatedAt: r.updated_at,
   };
 }
@@ -234,16 +248,37 @@ export class D1Store implements SwitchboardStore {
   async putCallerVerification(r: CallerVerificationRecord) {
     await this.db
       .prepare(
-        `INSERT INTO caller_verifications (token, phone_hash, unverified_uid, prompt_post_id, creator_handle, reply_post_id, created_at, expires_at, verified_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO caller_verifications (token, phone_hash, unverified_uid, prompt_post_id, creator_handle, reply_post_id, owner_did, created_at, expires_at, verified_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(r.token, r.phoneHash, r.unverifiedUid, r.promptPostId, r.creatorHandle, r.replyPostId, r.createdAt, r.expiresAt, r.verifiedAt)
+      .bind(
+        r.token,
+        r.phoneHash,
+        r.unverifiedUid,
+        r.promptPostId,
+        r.creatorHandle,
+        r.replyPostId,
+        r.ownerDid ?? null,
+        r.createdAt,
+        r.expiresAt,
+        r.verifiedAt,
+      )
       .run();
   }
 
   async getCallerVerification(token: string) {
     const row = await this.db.prepare('SELECT * FROM caller_verifications WHERE token = ?').bind(token).first();
     return row ? toVerification(row) : null;
+  }
+
+  async findPendingCallerVerificationsByPhoneHash(phoneHash: string, now: number) {
+    const { results } = await this.db
+      .prepare(
+        'SELECT * FROM caller_verifications WHERE phone_hash = ? AND verified_at IS NULL AND expires_at > ? ORDER BY created_at DESC',
+      )
+      .bind(phoneHash, now)
+      .all();
+    return results.map(toVerification);
   }
 
   async markCallerVerificationVerified(token: string, verifiedAt: number, did?: string) {
@@ -267,14 +302,21 @@ export class D1Store implements SwitchboardStore {
   async putScreeningConfig(record: ScreeningConfigRecord) {
     await this.db
       .prepare(
-        `INSERT INTO screening_configs (owner_did, owner_uid, default_target_json, options_json, bouncer_list_rules_json, local_phone_rules_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO screening_configs (
+           owner_did, owner_uid, default_target_json, options_json, bouncer_list_rules_json, local_phone_rules_json,
+           allow_bypass_action_json, record_max_length_seconds, forwarded_phone_hash, callback_json, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (owner_did) DO UPDATE SET
            owner_uid = excluded.owner_uid,
            default_target_json = excluded.default_target_json,
            options_json = excluded.options_json,
            bouncer_list_rules_json = excluded.bouncer_list_rules_json,
            local_phone_rules_json = excluded.local_phone_rules_json,
+           allow_bypass_action_json = excluded.allow_bypass_action_json,
+           record_max_length_seconds = excluded.record_max_length_seconds,
+           forwarded_phone_hash = excluded.forwarded_phone_hash,
+           callback_json = excluded.callback_json,
            updated_at = excluded.updated_at`,
       )
       .bind(
@@ -284,6 +326,10 @@ export class D1Store implements SwitchboardStore {
         JSON.stringify(record.options),
         JSON.stringify(record.bouncerListRules),
         JSON.stringify(record.localPhoneRules),
+        record.allowBypassAction ? JSON.stringify(record.allowBypassAction) : null,
+        record.recordMaxLengthSeconds ?? null,
+        record.forwardedPhoneHash ?? null,
+        record.callback ? JSON.stringify(record.callback) : null,
         record.updatedAt,
       )
       .run();
@@ -297,6 +343,14 @@ export class D1Store implements SwitchboardStore {
 
   async getScreeningConfigByUid(ownerUid: string) {
     const row = await this.db.prepare('SELECT * FROM screening_configs WHERE owner_uid = ? LIMIT 1').bind(ownerUid).first();
+    return row ? toConfig(row) : null;
+  }
+
+  async getScreeningConfigByForwardedPhoneHash(forwardedPhoneHash: string) {
+    const row = await this.db
+      .prepare('SELECT * FROM screening_configs WHERE forwarded_phone_hash = ? LIMIT 1')
+      .bind(forwardedPhoneHash)
+      .first();
     return row ? toConfig(row) : null;
   }
 

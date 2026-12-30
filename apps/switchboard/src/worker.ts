@@ -4,7 +4,9 @@ import { createServiceAuthVerifier, parseDidSet } from './auth/service-auth';
 import { loadSigningKey } from './auth/signing-key';
 import { createHttpBouncerChecker, NoopBouncerChecker } from './bouncer';
 import { D1Store } from './d1-store';
+import { createRecordingHandoffHandler } from './twilio/recording-handoff';
 import { createTwilioRestClient } from './twilio/rest';
+import { createTwilioVerifyClient } from './twilio/verify';
 
 export interface Env {
   DB: D1Database;
@@ -22,7 +24,8 @@ export interface Env {
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
   TWILIO_PHONE_NUMBER?: string;
-  /** Optional ES256 private JWK for signing outbound Bouncer service-auth JWTs. */
+  TWILIO_VERIFY_SERVICE_SID?: string;
+  /** Optional ES256 private JWK for signing outbound Bouncer & callback service-auth JWTs. */
   SWITCHBOARD_SIGNING_JWK?: string;
   /** Local dev only: trust `x-dev-did`. Never set in production. */
   DEV_AUTH?: string;
@@ -37,17 +40,16 @@ export default {
       replay: new D1ReplayGuard(env.DB, { createTable: false }),
     });
 
-    const signing =
-      env.SWITCHBOARD_SIGNING_JWK && env.BOUNCER_DID
-        ? await loadSigningKey({
-            jwkJson: env.SWITCHBOARD_SIGNING_JWK,
-            iss: env.SWITCHBOARD_DID,
-            aud: env.BOUNCER_DID,
-          })
-        : null;
+    const signing = env.SWITCHBOARD_SIGNING_JWK
+      ? await loadSigningKey({
+          jwkJson: env.SWITCHBOARD_SIGNING_JWK,
+          iss: env.SWITCHBOARD_DID,
+          ...(env.BOUNCER_DID ? { aud: env.BOUNCER_DID } : {}),
+        })
+      : null;
 
     const bouncer =
-      signing && env.BOUNCER_BASE_URL
+      signing && env.BOUNCER_DID && env.BOUNCER_BASE_URL
         ? createHttpBouncerChecker({
             baseUrl: env.BOUNCER_BASE_URL,
             getToken: (lxm) => signing.signer({ lxm }),
@@ -63,6 +65,30 @@ export default {
           })
         : undefined;
 
+    const verifyClient =
+      env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_VERIFY_SERVICE_SID
+        ? createTwilioVerifyClient({
+            accountSid: env.TWILIO_ACCOUNT_SID,
+            authToken: env.TWILIO_AUTH_TOKEN,
+            serviceSid: env.TWILIO_VERIFY_SERVICE_SID,
+          })
+        : undefined;
+
+    const signCallback = signing
+      ? ({ audienceDid, lxm }: { audienceDid: string; lxm?: string }) => signing.signForAudience(audienceDid, lxm)
+      : undefined;
+
+    const onRecordingComplete =
+      env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && signCallback
+        ? createRecordingHandoffHandler({
+            store,
+            accountSid: env.TWILIO_ACCOUNT_SID,
+            authToken: env.TWILIO_AUTH_TOKEN,
+            phoneHashPepper: env.PHONE_HASH_PEPPER,
+            signCallback,
+          })
+        : undefined;
+
     const app = createApp({
       store,
       allowedCallerDids: parseDidSet(env.ALLOWED_CALLER_DIDS),
@@ -70,6 +96,9 @@ export default {
       allowedCallingCodes: env.TELEPHONY_ALLOWED_CALLING_CODES,
       bouncer,
       twilioClient,
+      verifyClient,
+      signCallback,
+      onRecordingComplete,
       phoneHashPepper: env.PHONE_HASH_PEPPER,
       twilioAuthToken: env.TWILIO_AUTH_TOKEN,
       publicBaseUrl: env.PUBLIC_BASE_URL,

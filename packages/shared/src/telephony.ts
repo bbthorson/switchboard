@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DidSchema } from './identity';
+import { BindPhoneOutputSchema, DidSchema } from './identity';
 
 /**
  * Mask a phone number for logs and UI so full digits never appear in plain text.
@@ -212,3 +212,35 @@ export const PlaceCallOutputSchema = z.object({
   callSid: z.string().min(1),
 });
 export type PlaceCallOutput = z.infer<typeof PlaceCallOutputSchema>;
+
+const E164Schema = z.string().trim().regex(/^\+[1-9]\d{6,14}$/, 'must be a valid E.164 phone number');
+
+export const SendOtpInputSchema = z.object({
+  to: E164Schema,
+  channel: z.enum(['sms']).optional(),
+});
+export type SendOtpInput = z.infer<typeof SendOtpInputSchema>;
+
+export const SendOtpOutputSchema = z.object({
+  status: z.string().min(1),
+});
+export type SendOtpOutput = z.infer<typeof SendOtpOutputSchema>;
+
+export const VerifyOtpInputSchema = z.object({
+  to: E164Schema,
+  code: z.string().trim().min(4).max(12),
+  bind: z
+    .object({
+      uid: z.string().min(1).max(128),
+      did: DidSchema.optional(),
+    })
+    .optional(),
+});
+export type VerifyOtpInput = z.infer<typeof VerifyOtpInputSchema>;
+
+export const VerifyOtpOutputSchema = z.object({
+  approved: z.boolean(),
+  status: z.string().min(1),
+  binding: BindPhoneOutputSchema.optional(),
+});
+export type VerifyOtpOutput = z.infer<typeof VerifyOtpOutputSchema>;

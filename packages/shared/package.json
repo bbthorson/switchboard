@@ -1,6 +1,6 @@
 {
   "name": "@bbthorson/switchboard-shared",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Centralized NSIDs, Zod schemas, and pure STIR/SHAKEN and confidence helpers for Switchboard — off-protocol identity and telecom bridge.",
   "license": "MIT",
   "repository": {

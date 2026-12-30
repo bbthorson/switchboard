@@ -115,6 +115,7 @@ export const IssueCallerVerificationInputSchema = z.object({
   promptPostId: z.string().min(1).max(256),
   creatorHandle: z.string().max(256).optional(),
   replyPostId: z.string().max(256).optional(),
+  ownerDid: DidSchema.optional(),
   stirVerstat: z.string().optional(),
   ttlSeconds: z.number().int().min(60).max(7 * 86_400).optional(),
 });
@@ -127,6 +128,22 @@ export const IssueCallerVerificationOutputSchema = z.object({
   expiresAt: IsoTimestampSchema.optional(),
 });
 export type IssueCallerVerificationOutput = z.infer<typeof IssueCallerVerificationOutputSchema>;
+
+export const GetCallerVerificationInputSchema = z.object({
+  token: z.string().min(1).max(256),
+});
+export type GetCallerVerificationInput = z.infer<typeof GetCallerVerificationInputSchema>;
+
+export const CallerVerificationStatusSchema = z.enum(['pending', 'verified', 'expired', 'not_found']);
+export type CallerVerificationStatus = z.infer<typeof CallerVerificationStatusSchema>;
+
+export const GetCallerVerificationOutputSchema = z.object({
+  status: CallerVerificationStatusSchema,
+  creatorHandle: z.string().optional(),
+  promptPostId: z.string().optional(),
+  replyPostId: z.string().optional(),
+});
+export type GetCallerVerificationOutput = z.infer<typeof GetCallerVerificationOutputSchema>;
 
 export const VerifyCallerTokenInputSchema = z.object({
   token: z.string().min(1).max(256),

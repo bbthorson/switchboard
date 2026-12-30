@@ -41,17 +41,31 @@ export function p256JwkToPublicKeyMultibase(jwk: { x: string; y: string }): stri
 export interface LoadedSigningKey {
   publicKeyMultibase: string;
   signer: ServiceAuthSigner;
+  signForAudience: (aud: string, lxm?: string) => Promise<string>;
 }
 
 /**
- * Loads `SWITCHBOARD_SIGNING_JWK` into both its public `Multikey` (advertised
- * at `/.well-known/did.json#atproto`) and an ES256 `ServiceAuthSigner` bound
- * to `switchboardDid` -> `defaultAudience`.
+ * Extracts an XRPC NSID from a URL pathname ending in `/xrpc/<nsid>`.
+ */
+export function deriveLxmFromUrl(url: string): string | undefined {
+  try {
+    const pathname = new URL(url).pathname;
+    const match = pathname.match(/\/xrpc\/([a-zA-Z0-9.-]+)$/);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Loads `SWITCHBOARD_SIGNING_JWK` into its public `Multikey` (advertised
+ * at `/.well-known/did.json#atproto`), a default ES256 `ServiceAuthSigner` bound
+ * to `iss` -> `aud`, and a multi-audience `signForAudience` helper.
  */
 export async function loadSigningKey(opts: {
   jwkJson: string;
   iss: string;
-  aud: string;
+  aud?: string;
 }): Promise<LoadedSigningKey> {
   const raw: unknown = JSON.parse(opts.jwkJson);
   const jwk = P256JwkSchema.parse(raw);
@@ -59,8 +73,16 @@ export async function loadSigningKey(opts: {
   const privateKey = await importPrivateKeyJwk(jwk as JsonWebKey);
   const signer = createServiceAuthSigner({
     iss: opts.iss,
-    aud: opts.aud,
+    aud: opts.aud ?? opts.iss,
     privateKey,
   });
-  return { publicKeyMultibase, signer };
+  const signForAudience = async (aud: string, lxm?: string): Promise<string> => {
+    const audSigner = createServiceAuthSigner({
+      iss: opts.iss,
+      aud,
+      privateKey,
+    });
+    return audSigner(lxm ? { lxm } : {});
+  };
+  return { publicKeyMultibase, signer, signForAudience };
 }

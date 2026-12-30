@@ -9,7 +9,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const migrationSql =
   readFileSync(join(here, '../migrations/0001_init.sql'), 'utf8') +
   '\n' +
-  readFileSync(join(here, '../migrations/0002_telephony_parity.sql'), 'utf8');
+  readFileSync(join(here, '../migrations/0002_telephony_parity.sql'), 'utf8') +
+  '\n' +
+  readFileSync(join(here, '../migrations/0003_forwarding_and_callbacks.sql'), 'utf8');
 
 function toSqlInput(value: unknown): SQLInputValue {
   if (
@@ -153,5 +155,66 @@ describe('Switchboard D1Store (node:sqlite)', () => {
     expect((await store.listDedicatedNumbersByOwner('did:plc:alice1234567890abcdef1234'))).toHaveLength(1);
     expect(await store.deleteDedicatedNumber('PN_1')).toBe(true);
     expect(await store.getDedicatedNumberBySid('PN_1')).toBeNull();
+  });
+
+  it('persists forwarding, callbacks, custom bypass actions, and pending caller verifications', async () => {
+    const store = new D1Store(createSqliteD1());
+    const now = 1_700_000_000_000;
+
+    await store.putScreeningConfig({
+      ownerDid: 'did:plc:alice1234567890abcdef1234',
+      ownerUid: 'u_alice',
+      defaultTarget: { postId: 'p1', title: 'Alice' },
+      options: [],
+      bouncerListRules: [],
+      localPhoneRules: [],
+      allowBypassAction: [{ type: 'dial', to: '+15550001111' }],
+      recordMaxLengthSeconds: 120,
+      forwardedPhoneHash: 'fwd_hash_1',
+      callback: {
+        audienceDid: 'did:web:did.voxpop.audio',
+        recordingUrl: 'https://voxpop.audio/xrpc/audio.voxpop.ingestRecording',
+        verificationUrl: 'https://voxpop.audio/api/verify',
+        smsConfirmUrl: 'https://voxpop.audio/api/sms',
+        includeCallerE164: true,
+      },
+      updatedAt: now,
+    });
+
+    const found = await store.getScreeningConfigByForwardedPhoneHash('fwd_hash_1');
+    expect(found?.ownerDid).toBe('did:plc:alice1234567890abcdef1234');
+    expect(found?.allowBypassAction).toEqual([{ type: 'dial', to: '+15550001111' }]);
+    expect(found?.recordMaxLengthSeconds).toBe(120);
+    expect(found?.callback?.includeCallerE164).toBe(true);
+
+    await store.putCallerVerification({
+      token: 'tok_pending',
+      phoneHash: 'hash_v',
+      unverifiedUid: 'unv_v',
+      promptPostId: 'p1',
+      creatorHandle: 'alice.bsky.social',
+      replyPostId: 'r1',
+      ownerDid: 'did:plc:alice1234567890abcdef1234',
+      createdAt: now,
+      expiresAt: now + 60_000,
+      verifiedAt: null,
+    });
+    await store.putCallerVerification({
+      token: 'tok_expired',
+      phoneHash: 'hash_v',
+      unverifiedUid: 'unv_v',
+      promptPostId: 'p2',
+      creatorHandle: null,
+      replyPostId: null,
+      ownerDid: 'did:plc:alice1234567890abcdef1234',
+      createdAt: now - 10_000,
+      expiresAt: now - 1,
+      verifiedAt: null,
+    });
+
+    const pending = await store.findPendingCallerVerificationsByPhoneHash('hash_v', now);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.token).toBe('tok_pending');
+    expect(pending[0]?.ownerDid).toBe('did:plc:alice1234567890abcdef1234');
   });
 });

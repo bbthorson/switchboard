@@ -5,6 +5,7 @@ export type SwitchboardTransport = (lxm: string, body: unknown) => Promise<Respo
 const XrpcErrorSchema = z.object({
   error: z.string().optional(),
   message: z.string().optional(),
+  providerCode: z.number().int().optional(),
 });
 
 export class SwitchboardError extends Error {
@@ -12,17 +13,23 @@ export class SwitchboardError extends Error {
     public readonly status: number,
     public readonly code: string,
     message: string,
+    public readonly providerCode?: number,
   ) {
     super(message);
     this.name = 'SwitchboardError';
   }
 }
 
-export function parseXrpcError(body: unknown, fallbackCode: string, fallbackMessage: string): { code: string; message: string } {
+export function parseXrpcError(
+  body: unknown,
+  fallbackCode: string,
+  fallbackMessage: string,
+): { code: string; message: string; providerCode?: number } {
   const parsed = XrpcErrorSchema.safeParse(body);
   return {
     code: parsed.data?.error ?? fallbackCode,
     message: parsed.data?.message ?? fallbackMessage,
+    ...(parsed.data?.providerCode !== undefined ? { providerCode: parsed.data.providerCode } : {}),
   };
 }
 

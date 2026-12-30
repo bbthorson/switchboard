@@ -23,9 +23,9 @@
     "PUBLIC_BASE_URL": "https://switchboard.bbthorson.workers.dev",
     "SWITCHBOARD_DID": "did:web:switchboard.bbthorson.workers.dev",
     // Comma-separated app DIDs allowed on the app-to-service XRPC plane. Empty = fail closed.
-    "ALLOWED_CALLER_DIDS": "",
+    "ALLOWED_CALLER_DIDS": "did:web:did.voxpop.audio",
     // Subset allowed to mutate bindings / issue verification tokens / createUnverified=true.
-    "PROVISION_CALLER_DIDS": "",
+    "PROVISION_CALLER_DIDS": "did:web:did.voxpop.audio",
     // Bouncer service used for cross-app list screening (e.g. kinship:support, dialer:blocked).
     "BOUNCER_BASE_URL": "https://bouncer.bbthorson.workers.dev",
     "BOUNCER_DID": "did:web:bouncer.bbthorson.workers.dev",
@@ -33,11 +33,12 @@
     "TELEPHONY_ALLOWED_CALLING_CODES": "1"
   },
   // Secrets (set via `wrangler secret put`):
-  //   PHONE_HASH_PEPPER       - HMAC key for phone_hash
-  //   TWILIO_AUTH_TOKEN       - X-Twilio-Signature verification & REST API auth
-  //   TWILIO_ACCOUNT_SID      - Twilio Account SID (enables Lookup v2, SMS, numbers, calls)
-  //   TWILIO_PHONE_NUMBER     - Default E.164 Twilio sender number
-  //   SWITCHBOARD_SIGNING_JWK - ES256 private JWK for outbound Bouncer service-auth
+  //   PHONE_HASH_PEPPER          - HMAC key for phone_hash
+  //   TWILIO_AUTH_TOKEN          - X-Twilio-Signature verification & REST API auth
+  //   TWILIO_ACCOUNT_SID         - Twilio Account SID (enables Lookup v2, SMS, numbers, calls, Verify)
+  //   TWILIO_PHONE_NUMBER        - Default E.164 Twilio sender number
+  //   TWILIO_VERIFY_SERVICE_SID  - Twilio Verify v2 Service SID (enables sendOtp/verifyOtp)
+  //   SWITCHBOARD_SIGNING_JWK    - ES256 private JWK for outbound Bouncer & callback service-auth
   "triggers": {
     "crons": ["23 * * * *"]
   }

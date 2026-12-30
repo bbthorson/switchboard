@@ -1,5 +1,6 @@
 import {
   BindPhoneInputSchema,
+  GetCallerVerificationInputSchema,
   getForwardingInstructions,
   GetRoutingInputSchema,
   GetScreeningConfigInputSchema,
@@ -13,14 +14,17 @@ import {
   ReleaseNumberInputSchema,
   type ReplyCallerProvenance,
   ResolveOffProtocolIdentityInputSchema,
+  SendOtpInputSchema,
   SendSmsInputSchema,
   SWITCHBOARD_METHOD,
   SWITCHBOARD_SERVICE_ID,
   UnbindPhoneInputSchema,
   VerifyCallerTokenInputSchema,
+  VerifyOtpInputSchema,
 } from '@bbthorson/switchboard-shared';
 import { type Context, Hono } from 'hono';
 import { z } from 'zod';
+import { deriveLxmFromUrl } from './auth/signing-key';
 import { type BouncerChecker, NoopBouncerChecker } from './bouncer';
 import { evaluateCallScreening, resolveOffProtocolIdentity } from './identity-service';
 import { hashPhone } from './phone-hash';
@@ -28,7 +32,8 @@ import { type ScreeningConfigRecord, type SwitchboardStore, toScreeningConfigDto
 import { isTwilioPlayable } from './twilio/playable-audio';
 import type { TwilioRestClient } from './twilio/rest';
 import { verifyTwilioSignature } from './twilio/signature';
-import { twimlGatherMenu, twimlReject, twimlSay, twimlSms, twimlVoicemail } from './twilio/twiml';
+import { compileCallActionsToTwiml, twimlGatherMenu, twimlReject, twimlSay, twimlSms, twimlVoicemail } from './twilio/twiml';
+import { type TwilioVerifyClient, TwilioVerifyError } from './twilio/verify';
 
 export { SWITCHBOARD_SERVICE_ID };
 
@@ -52,6 +57,9 @@ export interface AppDeps {
   provisionCallerDids: ReadonlySet<string>;
   bouncer?: BouncerChecker;
   twilioClient?: TwilioRestClient;
+  verifyClient?: TwilioVerifyClient;
+  signCallback?: (opts: { audienceDid: string; lxm?: string }) => Promise<string>;
+  callbackFetch?: typeof globalThis.fetch;
   /** Comma-separated E.164 calling codes allowed for outbound voice/SMS. Defaults to `"1"` (NANP). */
   allowedCallingCodes?: string;
   probePlayableAudio?: (url: string) => Promise<boolean>;
@@ -69,10 +77,16 @@ type Vars = { Variables: { did: string } };
 
 const DidSchema = z.string().regex(/^did:[a-z]+:[a-zA-Z0-9._:%-]+$/);
 const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT']);
-const START_WORDS = new Set(['START', 'YES', 'UNSTOP']);
+const START_WORDS = new Set(['START', 'UNSTOP']);
+const CONFIRM_WORDS = new Set(['YES', 'Y', 'CONFIRM']);
 
-const xrpcFail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 501 | 503, error: string, message: string) =>
-  c.json({ error, message }, status);
+const xrpcFail = (
+  c: Context,
+  status: 400 | 401 | 403 | 404 | 409 | 429 | 501 | 502 | 503,
+  error: string,
+  message: string,
+  providerCode?: number,
+) => c.json({ error, message, ...(providerCode !== undefined ? { providerCode } : {}) }, status);
 
 function newVerificationToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(24));
@@ -221,11 +235,39 @@ export function createApp(deps: AppDeps) {
         promptPostId: parsed.data.promptPostId,
         creatorHandle: parsed.data.creatorHandle ?? null,
         replyPostId: parsed.data.replyPostId ?? null,
+        ownerDid: parsed.data.ownerDid ?? null,
         createdAt,
         expiresAt,
         verifiedAt: null,
       });
       return c.json({ suppressed: false, token, expiresAt: new Date(expiresAt).toISOString() });
+    },
+  );
+
+  app.post(
+    `/xrpc/${SWITCHBOARD_METHOD.getCallerVerification}`,
+    requireAllowedApp(SWITCHBOARD_METHOD.getCallerVerification),
+    async (c) => {
+      const parsed = GetCallerVerificationInputSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) return xrpcFail(c, 400, 'InvalidRequest', parsed.error.message);
+
+      const record = await deps.store.getCallerVerification(parsed.data.token);
+      if (!record) return c.json({ status: 'not_found' as const });
+
+      const ts = now().getTime();
+      const status =
+        record.verifiedAt !== null
+          ? ('verified' as const)
+          : record.expiresAt <= ts
+            ? ('expired' as const)
+            : ('pending' as const);
+
+      return c.json({
+        status,
+        ...(record.creatorHandle ? { creatorHandle: record.creatorHandle } : {}),
+        promptPostId: record.promptPostId,
+        ...(record.replyPostId ? { replyPostId: record.replyPostId } : {}),
+      });
     },
   );
 
@@ -265,6 +307,9 @@ export function createApp(deps: AppDeps) {
         phoneHash: r.phoneHash ?? (await hashPhone(r.e164!, deps.phoneHashPepper)),
       })),
     );
+    const forwardedPhoneHash = parsed.data.forwardedPhone
+      ? await hashPhone(parsed.data.forwardedPhone, deps.phoneHashPepper)
+      : (parsed.data.forwardedPhoneHash ?? null);
 
     const saved = await deps.store.putScreeningConfig({
       ownerDid: parsed.data.ownerDid,
@@ -273,6 +318,10 @@ export function createApp(deps: AppDeps) {
       options: parsed.data.options,
       bouncerListRules: parsed.data.bouncerListRules,
       localPhoneRules,
+      allowBypassAction: parsed.data.allowBypassAction ?? null,
+      recordMaxLengthSeconds: parsed.data.recordMaxLengthSeconds ?? null,
+      forwardedPhoneHash,
+      callback: parsed.data.callback ?? null,
       updatedAt: now().getTime(),
     });
     return c.json(toScreeningConfigDto(saved), 200);
@@ -358,6 +407,71 @@ export function createApp(deps: AppDeps) {
     return c.json(ok ? { sent: true } : { sent: false, suppressedReason: 'provider_error' as const });
   });
 
+  app.post(`/xrpc/${SWITCHBOARD_METHOD.sendOtp}`, requireAllowedApp(SWITCHBOARD_METHOD.sendOtp, true), async (c) => {
+    const parsed = SendOtpInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return xrpcFail(c, 400, 'InvalidRequest', parsed.error.message);
+    if (!isAllowedDestination(parsed.data.to, deps.allowedCallingCodes)) {
+      return xrpcFail(c, 403, 'GeoBlocked', 'destination calling code is not allowed');
+    }
+    if (!deps.verifyClient) {
+      return xrpcFail(c, 503, 'NotConfigured', 'Twilio Verify is not configured');
+    }
+    try {
+      const result = await deps.verifyClient.sendVerification({ to: parsed.data.to, channel: parsed.data.channel });
+      return c.json({ status: result.status }, 200);
+    } catch (err) {
+      if (err instanceof TwilioVerifyError) {
+        const status = err.httpStatus === 429 ? 429 : err.httpStatus >= 400 && err.httpStatus < 500 ? 400 : 502;
+        return xrpcFail(c, status, 'VerifyError', err.message, err.providerCode);
+      }
+      return xrpcFail(c, 502, 'VerifyError', 'Twilio Verify request failed');
+    }
+  });
+
+  app.post(`/xrpc/${SWITCHBOARD_METHOD.verifyOtp}`, requireAllowedApp(SWITCHBOARD_METHOD.verifyOtp, true), async (c) => {
+    const parsed = VerifyOtpInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return xrpcFail(c, 400, 'InvalidRequest', parsed.error.message);
+    if (!deps.verifyClient) {
+      return xrpcFail(c, 503, 'NotConfigured', 'Twilio Verify is not configured');
+    }
+    let result: { approved: boolean; status: string };
+    try {
+      result = await deps.verifyClient.checkVerification({ to: parsed.data.to, code: parsed.data.code });
+    } catch (err) {
+      if (err instanceof TwilioVerifyError) {
+        const status = err.httpStatus === 429 ? 429 : err.httpStatus >= 400 && err.httpStatus < 500 ? 400 : 502;
+        return xrpcFail(c, status, 'VerifyError', err.message, err.providerCode);
+      }
+      return xrpcFail(c, 502, 'VerifyError', 'Twilio Verify request failed');
+    }
+
+    if (result.approved && parsed.data.bind) {
+      const ts = now().getTime();
+      const phoneHash = await hashPhone(parsed.data.to, deps.phoneHashPepper);
+      const bound = await deps.store.bindPhone({
+        uid: parsed.data.bind.uid,
+        did: parsed.data.bind.did,
+        phoneHash,
+        method: 'sms_otp',
+        verifiedAt: ts,
+        now: ts,
+      });
+      return c.json({
+        approved: true,
+        status: result.status,
+        binding: {
+          uid: bound.record.uid,
+          ...(bound.record.did ? { did: bound.record.did } : {}),
+          verificationMethod: bound.record.phoneVerificationMethod ?? 'sms_otp',
+          verifiedAt: new Date(bound.record.phoneVerifiedAt ?? ts).toISOString(),
+          downgradePrevented: bound.downgradePrevented,
+        },
+      });
+    }
+
+    return c.json({ approved: result.approved, status: result.status }, 200);
+  });
+
   app.post(`/xrpc/${SWITCHBOARD_METHOD.provisionNumber}`, requireAllowedApp(SWITCHBOARD_METHOD.provisionNumber, true), async (c) => {
     const parsed = ProvisionNumberInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return xrpcFail(c, 400, 'InvalidRequest', parsed.error.message);
@@ -440,33 +554,74 @@ export function createApp(deps: AppDeps) {
     return (await probePlayable(audioUrl)) ? audioUrl : undefined;
   };
 
+  const callbackFetch = deps.callbackFetch ?? globalThis.fetch;
+
+  const postSignedCallback = async (opts: {
+    url: string;
+    audienceDid: string;
+    body: unknown;
+    eventName: string;
+  }): Promise<void> => {
+    if (!deps.signCallback) return;
+    try {
+      const lxm = deriveLxmFromUrl(opts.url);
+      const jwt = await deps.signCallback({
+        audienceDid: opts.audienceDid,
+        ...(lxm ? { lxm } : {}),
+      });
+      const res = await callbackFetch(opts.url, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${jwt}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(opts.body),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) {
+        console.warn(JSON.stringify({ event: `${opts.eventName}_failed`, status: res.status }));
+      }
+    } catch (err) {
+      console.warn(JSON.stringify({ event: `${opts.eventName}_error`, error: String(err) }));
+    }
+  };
+
+  const resolveOwnerConfig = async (params: Record<string, string>, queryOwnerDid?: string): Promise<ScreeningConfigRecord | null> => {
+    if (queryOwnerDid) {
+      return deps.store.getScreeningConfigByDid(queryOwnerDid);
+    }
+    const toNumber = params.To ?? params.Called;
+    if (toNumber) {
+      const toHash = await hashPhone(toNumber, deps.phoneHashPepper);
+      const dedicated = await deps.store.getDedicatedNumberByPhoneHash(toHash);
+      if (dedicated?.ownerDid) {
+        return deps.store.getScreeningConfigByDid(dedicated.ownerDid);
+      }
+    }
+    if (params.ForwardedFrom) {
+      const fwdHash = await hashPhone(params.ForwardedFrom, deps.phoneHashPepper);
+      const shared = await deps.store.getScreeningConfigByForwardedPhoneHash(fwdHash);
+      if (shared) return shared;
+    }
+    return null;
+  };
+
   const handleIncomingVoice = async (c: Context) => {
     const params = await parseFormParams(c.req.raw);
     if (!(await verifyTwilio(c, params))) {
       return c.text('Invalid Twilio signature', 403);
     }
 
-    let ownerDid = c.req.query('ownerDid') ?? undefined;
     const callerPhone = params.From;
-    const toNumber = params.To ?? params.Called;
     const stirVerstat = params.StirVerstat;
     const forwarded = Boolean(params.ForwardedFrom || params.Diversion);
 
-    if (!ownerDid && toNumber) {
-      const toHash = await hashPhone(toNumber, deps.phoneHashPepper);
-      const dedicated = await deps.store.getDedicatedNumberByPhoneHash(toHash);
-      ownerDid = dedicated?.ownerDid;
-    }
-
     c.header('content-type', 'text/xml; charset=utf-8');
-    if (!ownerDid) {
-      return c.body(twimlVoicemail({}), 200);
-    }
-
-    const config = await deps.store.getScreeningConfigByDid(ownerDid);
+    const config = await resolveOwnerConfig(params, c.req.query('ownerDid') ?? undefined);
     if (!config) {
       return c.body(twimlVoicemail({}), 200);
     }
+    const ownerDid = config.ownerDid;
 
     const decision = await evaluateCallScreening(identityDeps, {
       config,
@@ -479,10 +634,14 @@ export function createApp(deps: AppDeps) {
       return c.body(twimlReject(), 200);
     }
     if (decision.action === 'allow_bypass') {
+      if (config.allowBypassAction && config.allowBypassAction.length > 0) {
+        return c.body(compileCallActionsToTwiml(config.allowBypassAction), 200);
+      }
       return c.body(twimlSay('Connecting your call.'), 200);
     }
 
     const playableUrl = await resolvePlayableUrl(config.defaultTarget?.audioUrl);
+    const maxLengthSeconds = config.recordMaxLengthSeconds ?? undefined;
     if (config.options.length > 0) {
       const handleQs = new URLSearchParams({ ownerDid });
       if (stirVerstat) handleQs.set('stirVerstat', stirVerstat);
@@ -497,6 +656,7 @@ export function createApp(deps: AppDeps) {
           options: config.options,
           actionUrl: `/webhooks/twilio/handle-input?${handleQs.toString()}`,
           recordActionUrl: recUrl,
+          maxLengthSeconds,
         }),
         200,
       );
@@ -510,6 +670,7 @@ export function createApp(deps: AppDeps) {
         audioUrl: playableUrl,
         message: config.defaultTarget?.title ? `Please leave a message for ${config.defaultTarget.title}.` : undefined,
         recordActionUrl: recUrl,
+        maxLengthSeconds,
       }),
       200,
     );
@@ -550,6 +711,7 @@ export function createApp(deps: AppDeps) {
         audioUrl: playableUrl,
         message: fallbackNotice,
         recordActionUrl: buildRecordActionUrl({ ownerDid, promptPostId: target.postId, stirVerstat, forwarded }),
+        maxLengthSeconds: config.recordMaxLengthSeconds ?? undefined,
       }),
       200,
     );
@@ -605,6 +767,49 @@ export function createApp(deps: AppDeps) {
     if (!(await verifyTwilio(c, params))) {
       return c.text('Invalid Twilio signature', 403);
     }
+
+    const config = await resolveOwnerConfig(params, c.req.query('ownerDid') ?? undefined);
+    if (config?.callback?.verificationUrl) {
+      let verified = false;
+      let failureReason: string | undefined;
+
+      const calledNumber = params.Called ?? params.To;
+      if (calledNumber) {
+        const calledHash = await hashPhone(calledNumber, deps.phoneHashPepper);
+        const dedicated = await deps.store.getDedicatedNumberByPhoneHash(calledHash);
+        if (dedicated && dedicated.ownerDid === config.ownerDid) {
+          verified = true;
+        }
+      }
+
+      if (!verified) {
+        if (params.ForwardedFrom && config.forwardedPhoneHash) {
+          const fwdHash = await hashPhone(params.ForwardedFrom, deps.phoneHashPepper);
+          if (fwdHash === config.forwardedPhoneHash) {
+            verified = true;
+          } else {
+            failureReason = 'forwarded_from_mismatch';
+          }
+        } else if (!params.ForwardedFrom && config.forwardedPhoneHash) {
+          failureReason = 'missing_forwarded_from';
+        } else {
+          failureReason = 'number_mismatch';
+        }
+      }
+
+      await postSignedCallback({
+        url: config.callback.verificationUrl,
+        audienceDid: config.callback.audienceDid,
+        body: {
+          ownerDid: config.ownerDid,
+          ...(config.ownerUid ? { ownerUid: config.ownerUid } : {}),
+          verified,
+          ...(failureReason ? { failureReason } : {}),
+        },
+        eventName: 'verify_callback',
+      });
+    }
+
     c.header('content-type', 'text/xml; charset=utf-8');
     return c.body(twimlSay('Call forwarding verification complete.', true), 200);
   });
@@ -625,6 +830,35 @@ export function createApp(deps: AppDeps) {
       if (STOP_WORDS.has(bodyWord)) {
         await deps.store.setSmsOptOut(phoneHash, true, ts);
         return c.body(twimlSms('You have been unsubscribed from messages.'), 200);
+      }
+      if (CONFIRM_WORDS.has(bodyWord)) {
+        const pending = await deps.store.findPendingCallerVerificationsByPhoneHash(phoneHash, ts);
+        if (pending.length > 0) {
+          const verifiedAtIso = new Date(ts).toISOString();
+          for (const row of pending) {
+            await deps.store.markCallerVerificationVerified(row.token, ts);
+            const rowConfig = await resolveOwnerConfig(params, row.ownerDid ?? c.req.query('ownerDid') ?? undefined);
+            if (rowConfig?.callback?.smsConfirmUrl) {
+              await postSignedCallback({
+                url: rowConfig.callback.smsConfirmUrl,
+                audienceDid: rowConfig.callback.audienceDid,
+                body: {
+                  uid: row.unverifiedUid,
+                  promptPostId: row.promptPostId,
+                  ...(row.replyPostId ? { replyPostId: row.replyPostId } : {}),
+                  verifiedAt: verifiedAtIso,
+                },
+                eventName: 'sms_confirm_callback',
+              });
+            }
+          }
+          return c.body(twimlSms('Thank you! Your phone number has been verified.'), 200);
+        }
+        if (bodyWord === 'YES' && (await deps.store.isSmsOptedOut(phoneHash))) {
+          await deps.store.setSmsOptOut(phoneHash, false, ts);
+          return c.body(twimlSms('You have been resubscribed to messages.'), 200);
+        }
+        return c.body(twimlSms('No pending verification was found for this number.'), 200);
       }
       if (START_WORDS.has(bodyWord)) {
         await deps.store.setSmsOptOut(phoneHash, false, ts);

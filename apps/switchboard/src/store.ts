@@ -1,7 +1,9 @@
 import type {
   BouncerListRule,
+  CallAction,
   LocalPhoneRule,
   PhoneVerificationMethod,
+  ScreeningCallbackConfig,
   ScreeningConfig,
   VoicemailRoutingOption,
   VoicemailRoutingTarget,
@@ -27,6 +29,7 @@ export interface CallerVerificationRecord {
   promptPostId: string;
   creatorHandle: string | null;
   replyPostId: string | null;
+  ownerDid?: string | null;
   createdAt: number;
   expiresAt: number;
   verifiedAt: number | null;
@@ -39,6 +42,10 @@ export interface ScreeningConfigRecord {
   options: VoicemailRoutingOption[];
   bouncerListRules: BouncerListRule[];
   localPhoneRules: LocalPhoneRule[];
+  allowBypassAction?: CallAction[] | null;
+  recordMaxLengthSeconds?: number | null;
+  forwardedPhoneHash?: string | null;
+  callback?: ScreeningCallbackConfig | null;
   updatedAt: number;
 }
 
@@ -54,6 +61,10 @@ export function toScreeningConfigDto(record: ScreeningConfigRecord): ScreeningCo
     options: record.options,
     bouncerListRules: record.bouncerListRules,
     localPhoneRules: record.localPhoneRules,
+    ...(record.allowBypassAction ? { allowBypassAction: record.allowBypassAction } : {}),
+    ...(record.recordMaxLengthSeconds != null ? { recordMaxLengthSeconds: record.recordMaxLengthSeconds } : {}),
+    ...(record.forwardedPhoneHash ? { forwardedPhoneHash: record.forwardedPhoneHash } : {}),
+    ...(record.callback ? { callback: record.callback } : {}),
     updatedAt: new Date(record.updatedAt).toISOString(),
   };
 }
@@ -94,12 +105,14 @@ export interface SwitchboardStore {
 
   putCallerVerification(record: CallerVerificationRecord): Promise<void>;
   getCallerVerification(token: string): Promise<CallerVerificationRecord | null>;
+  findPendingCallerVerificationsByPhoneHash(phoneHash: string, now: number): Promise<CallerVerificationRecord[]>;
   markCallerVerificationVerified(token: string, verifiedAt: number, did?: string): Promise<void>;
   sweepExpiredVerifications(now: number): Promise<void>;
 
   putScreeningConfig(record: ScreeningConfigRecord): Promise<ScreeningConfigRecord>;
   getScreeningConfigByDid(ownerDid: string): Promise<ScreeningConfigRecord | null>;
   getScreeningConfigByUid(ownerUid: string): Promise<ScreeningConfigRecord | null>;
+  getScreeningConfigByForwardedPhoneHash(forwardedPhoneHash: string): Promise<ScreeningConfigRecord | null>;
 
   putDedicatedNumber(record: DedicatedNumberRecord): Promise<DedicatedNumberRecord>;
   getDedicatedNumberBySid(sid: string): Promise<DedicatedNumberRecord | null>;
@@ -218,6 +231,13 @@ export class MemoryStore implements SwitchboardStore {
     return found ? { ...found } : null;
   }
 
+  async findPendingCallerVerificationsByPhoneHash(phoneHash: string, now: number) {
+    return [...this.verifications.values()]
+      .filter((v) => v.phoneHash === phoneHash && v.verifiedAt === null && v.expiresAt > now)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((v) => ({ ...v }));
+  }
+
   async markCallerVerificationVerified(token: string, verifiedAt: number, did?: string) {
     const v = this.verifications.get(token);
     if (!v) return;
@@ -247,6 +267,10 @@ export class MemoryStore implements SwitchboardStore {
       options: record.options.map((o) => ({ ...o })),
       bouncerListRules: record.bouncerListRules.map((r) => ({ ...r, listKeys: [...r.listKeys] })),
       localPhoneRules: record.localPhoneRules.map((r) => ({ ...r })),
+      allowBypassAction: record.allowBypassAction ? record.allowBypassAction.map((a) => ({ ...a })) : null,
+      recordMaxLengthSeconds: record.recordMaxLengthSeconds ?? null,
+      forwardedPhoneHash: record.forwardedPhoneHash ?? null,
+      callback: record.callback ? { ...record.callback } : null,
     };
     this.configs.set(record.ownerDid, copy);
     return copy;
@@ -260,6 +284,13 @@ export class MemoryStore implements SwitchboardStore {
   async getScreeningConfigByUid(ownerUid: string) {
     for (const c of this.configs.values()) {
       if (c.ownerUid === ownerUid) return { ...c };
+    }
+    return null;
+  }
+
+  async getScreeningConfigByForwardedPhoneHash(forwardedPhoneHash: string) {
+    for (const c of this.configs.values()) {
+      if (c.forwardedPhoneHash === forwardedPhoneHash) return { ...c };
     }
     return null;
   }

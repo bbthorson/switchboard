@@ -107,4 +107,70 @@ describe('switchboard shared', () => {
     expect(unknown.isKnownCarrier).toBe(false);
     expect(unknown.carrier).toBeNull();
   });
+
+  it('validates CallActionSchema variants including nested gather', async () => {
+    const { CallActionSchema, PutScreeningConfigInputSchema, SendOtpInputSchema, VerifyOtpInputSchema, GetCallerVerificationOutputSchema } = await import('./index');
+
+    const actions = [
+      { type: 'say', text: 'Hello' },
+      { type: 'play', url: 'https://cdn.example/greet.mp3' },
+      {
+        type: 'gather',
+        actionUrl: '/webhooks/twilio/handle-input',
+        numDigits: 2,
+        finishOnKey: '#',
+        timeoutSeconds: 8,
+        actions: [
+          { type: 'say', text: 'Press 1' },
+          { type: 'record', actionUrl: '/rec', maxLengthSeconds: 60, playBeep: false },
+        ],
+      },
+      { type: 'dial', to: 'sip:alice@sip.example', callerId: '+15550001111', timeoutSeconds: 20 },
+      { type: 'stream', url: 'wss://agent.example/ws', parameters: { callMode: 'live' } },
+      { type: 'reject', reason: 'busy' },
+      { type: 'hangup' },
+    ];
+
+    for (const action of actions) {
+      expect(CallActionSchema.safeParse(action).success).toBe(true);
+    }
+    expect(CallActionSchema.safeParse({ type: 'play', url: 'not-a-url' }).success).toBe(false);
+    expect(CallActionSchema.safeParse({ type: 'unknown' }).success).toBe(false);
+
+    expect(
+      PutScreeningConfigInputSchema.safeParse({
+        ownerDid: 'did:plc:alice1234567890abcdef1234',
+        forwardedPhone: '+15554443333',
+        recordMaxLengthSeconds: 120,
+        allowBypassAction: [{ type: 'dial', to: '+15550001111' }],
+        callback: {
+          audienceDid: 'did:web:did.voxpop.audio',
+          recordingUrl: 'https://voxpop.audio/xrpc/audio.voxpop.ingestRecording',
+          verificationUrl: 'https://voxpop.audio/api/verify-cb',
+          smsConfirmUrl: 'https://voxpop.audio/api/sms-cb',
+          includeCallerE164: false,
+        },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      PutScreeningConfigInputSchema.safeParse({
+        ownerDid: 'did:plc:alice1234567890abcdef1234',
+        callback: { audienceDid: 'did:web:did.voxpop.audio', recordingUrl: 'http://insecure.example/rec' },
+      }).success,
+    ).toBe(false);
+
+    expect(SendOtpInputSchema.safeParse({ to: '+15551234567', channel: 'sms' }).success).toBe(true);
+    expect(SendOtpInputSchema.safeParse({ to: '5551234567' }).success).toBe(false);
+    expect(
+      VerifyOtpInputSchema.safeParse({
+        to: '+15551234567',
+        code: '123456',
+        bind: { uid: 'u1', did: 'did:plc:alice1234567890abcdef1234' },
+      }).success,
+    ).toBe(true);
+    expect(
+      GetCallerVerificationOutputSchema.safeParse({ status: 'pending', promptPostId: 'p1', creatorHandle: 'alice.bsky.social' }).success,
+    ).toBe(true);
+  });
 });

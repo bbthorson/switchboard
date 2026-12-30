@@ -2,6 +2,9 @@ import {
   type BindPhoneInput,
   type BindPhoneOutput,
   BindPhoneOutputSchema,
+  type GetCallerVerificationInput,
+  type GetCallerVerificationOutput,
+  GetCallerVerificationOutputSchema,
   type GetRoutingInput,
   type GetRoutingOutput,
   GetRoutingOutputSchema,
@@ -27,6 +30,9 @@ import {
   type ResolveOffProtocolIdentityInput,
   type ScreeningConfig,
   ScreeningConfigSchema,
+  type SendOtpInput,
+  type SendOtpOutput,
+  SendOtpOutputSchema,
   type SendSmsInput,
   type SendSmsOutput,
   SendSmsOutputSchema,
@@ -37,6 +43,9 @@ import {
   type VerifyCallerTokenInput,
   type VerifyCallerTokenOutput,
   VerifyCallerTokenOutputSchema,
+  type VerifyOtpInput,
+  type VerifyOtpOutput,
+  VerifyOtpOutputSchema,
 } from '@bbthorson/switchboard-shared';
 import type { z } from 'zod';
 import { parseXrpcError, SwitchboardError, type SwitchboardTransport } from './transport';
@@ -57,7 +66,7 @@ export class SwitchboardClient {
     const body: unknown = await res.json().catch(() => undefined);
     if (!res.ok) {
       const err = parseXrpcError(body, 'SwitchboardError', `HTTP ${res.status}`);
-      throw new SwitchboardError(res.status, err.code, err.message);
+      throw new SwitchboardError(res.status, err.code, err.message, err.providerCode);
     }
     return schema.parse(body);
   }
@@ -90,6 +99,10 @@ export class SwitchboardClient {
     return this.post(SWITCHBOARD_METHOD.issueCallerVerification, input, IssueCallerVerificationOutputSchema);
   }
 
+  getCallerVerification(input: GetCallerVerificationInput): Promise<GetCallerVerificationOutput> {
+    return this.post(SWITCHBOARD_METHOD.getCallerVerification, input, GetCallerVerificationOutputSchema);
+  }
+
   verifyCallerToken(input: VerifyCallerTokenInput): Promise<VerifyCallerTokenOutput> {
     return this.post(SWITCHBOARD_METHOD.verifyCallerToken, input, VerifyCallerTokenOutputSchema);
   }
@@ -100,6 +113,14 @@ export class SwitchboardClient {
 
   sendSms(input: SendSmsInput): Promise<SendSmsOutput> {
     return this.post(SWITCHBOARD_METHOD.sendSms, input, SendSmsOutputSchema);
+  }
+
+  sendOtp(input: SendOtpInput): Promise<SendOtpOutput> {
+    return this.post(SWITCHBOARD_METHOD.sendOtp, input, SendOtpOutputSchema);
+  }
+
+  verifyOtp(input: VerifyOtpInput): Promise<VerifyOtpOutput> {
+    return this.post(SWITCHBOARD_METHOD.verifyOtp, input, VerifyOtpOutputSchema);
   }
 
   provisionNumber(input: ProvisionNumberInput): Promise<ProvisionNumberOutput> {
