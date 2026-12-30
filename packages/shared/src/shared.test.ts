@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   callerProvenanceLabel,
   CARRIER_PHONE_BINDING_TTL_DAYS,
+  getForwardingInstructions,
   GetRoutingInputSchema,
+  isAllowedDestination,
   isPhoneBindingStale,
+  maskPhoneNumber,
   meetsConfidence,
   normalizeE164,
   parseStirVerstat,
@@ -71,5 +74,37 @@ describe('switchboard shared', () => {
     expect(GetRoutingInputSchema.safeParse({ uid: 'u1' }).success).toBe(true);
     expect(GetRoutingInputSchema.safeParse({}).success).toBe(false);
     expect(GetRoutingInputSchema.safeParse({ did: 'did:plc:alice1234567890abcdef1234', uid: 'u1' }).success).toBe(false);
+  });
+
+  it('masks phone numbers and enforces geo-permissions defaulting to NANP', () => {
+    expect(maskPhoneNumber('+15551234567')).toBe('***4567');
+    expect(maskPhoneNumber('12')).toBe('***12');
+    expect(maskPhoneNumber('')).toBe('***');
+
+    expect(isAllowedDestination('+15551234567')).toBe(true);
+    expect(isAllowedDestination('+442079460958')).toBe(false);
+    expect(isAllowedDestination('+442079460958', '1,44')).toBe(true);
+    expect(isAllowedDestination('5551234567')).toBe(false);
+    expect(isAllowedDestination(undefined)).toBe(false);
+  });
+
+  it('returns carrier forwarding instructions with neutral fallback', () => {
+    const vz = getForwardingInstructions('Verizon Wireless', '+15550001111', 'Dialer');
+    expect(vz.isKnownCarrier).toBe(true);
+    expect(vz.carrier?.id).toBe('verizon');
+    expect(vz.steps.some((s) => s.includes('*71+15550001111'))).toBe(true);
+
+    const att = getForwardingInstructions('AT&T Mobility', '+15550001111');
+    expect(att.carrier?.id).toBe('att');
+
+    const tmo = getForwardingInstructions('Metro by T-Mobile', '+15550001111');
+    expect(tmo.carrier?.id).toBe('tmobile');
+
+    const usc = getForwardingInstructions('U.S. Cellular', '+15550001111');
+    expect(usc.carrier?.id).toBe('uscellular');
+
+    const unknown = getForwardingInstructions('Obscure MVNO', '+15550001111');
+    expect(unknown.isKnownCarrier).toBe(false);
+    expect(unknown.carrier).toBeNull();
   });
 });

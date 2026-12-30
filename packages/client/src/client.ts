@@ -9,12 +9,27 @@ import {
   type IssueCallerVerificationInput,
   type IssueCallerVerificationOutput,
   IssueCallerVerificationOutputSchema,
+  type LookupPhoneInput,
+  type LookupPhoneOutput,
+  LookupPhoneOutputSchema,
   type OffProtocolIdentityResolution,
   OffProtocolIdentityResolutionSchema,
+  type PlaceCallInput,
+  type PlaceCallOutput,
+  PlaceCallOutputSchema,
+  type ProvisionNumberInput,
+  type ProvisionNumberOutput,
+  ProvisionNumberOutputSchema,
   type PutScreeningConfigInput,
+  type ReleaseNumberInput,
+  type ReleaseNumberOutput,
+  ReleaseNumberOutputSchema,
   type ResolveOffProtocolIdentityInput,
   type ScreeningConfig,
   ScreeningConfigSchema,
+  type SendSmsInput,
+  type SendSmsOutput,
+  SendSmsOutputSchema,
   SWITCHBOARD_METHOD,
   type UnbindPhoneInput,
   type UnbindPhoneOutput,
@@ -77,5 +92,25 @@ export class SwitchboardClient {
 
   verifyCallerToken(input: VerifyCallerTokenInput): Promise<VerifyCallerTokenOutput> {
     return this.post(SWITCHBOARD_METHOD.verifyCallerToken, input, VerifyCallerTokenOutputSchema);
+  }
+
+  lookupPhone(input: LookupPhoneInput): Promise<LookupPhoneOutput> {
+    return this.post(SWITCHBOARD_METHOD.lookupPhone, input, LookupPhoneOutputSchema);
+  }
+
+  sendSms(input: SendSmsInput): Promise<SendSmsOutput> {
+    return this.post(SWITCHBOARD_METHOD.sendSms, input, SendSmsOutputSchema);
+  }
+
+  provisionNumber(input: ProvisionNumberInput): Promise<ProvisionNumberOutput> {
+    return this.post(SWITCHBOARD_METHOD.provisionNumber, input, ProvisionNumberOutputSchema);
+  }
+
+  releaseNumber(input: ReleaseNumberInput): Promise<ReleaseNumberOutput> {
+    return this.post(SWITCHBOARD_METHOD.releaseNumber, input, ReleaseNumberOutputSchema);
+  }
+
+  placeCall(input: PlaceCallInput): Promise<PlaceCallOutput> {
+    return this.post(SWITCHBOARD_METHOD.placeCall, input, PlaceCallOutputSchema);
   }
 }

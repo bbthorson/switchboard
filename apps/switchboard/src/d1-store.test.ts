@@ -6,7 +6,10 @@ import { describe, expect, it } from 'vitest';
 import { D1Store } from './d1-store';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const migrationSql = readFileSync(join(here, '../migrations/0001_init.sql'), 'utf8');
+const migrationSql =
+  readFileSync(join(here, '../migrations/0001_init.sql'), 'utf8') +
+  '\n' +
+  readFileSync(join(here, '../migrations/0002_telephony_parity.sql'), 'utf8');
 
 function toSqlInput(value: unknown): SQLInputValue {
   if (
@@ -132,5 +135,23 @@ describe('Switchboard D1Store (node:sqlite)', () => {
     });
     await store.sweepExpiredVerifications(now + 6000);
     expect(await store.getCallerVerification('tok_exp')).toBeNull();
+  });
+
+  it('persists and deletes dedicated_numbers', async () => {
+    const store = new D1Store(createSqliteD1());
+    const now = 1_700_000_000_000;
+
+    await store.putDedicatedNumber({
+      sid: 'PN_1',
+      ownerDid: 'did:plc:alice1234567890abcdef1234',
+      ownerUid: 'u_alice',
+      phoneNumber: '+15552223333',
+      phoneHash: 'hash_num_1',
+      createdAt: now,
+    });
+    expect((await store.getDedicatedNumberByPhoneHash('hash_num_1'))?.sid).toBe('PN_1');
+    expect((await store.listDedicatedNumbersByOwner('did:plc:alice1234567890abcdef1234'))).toHaveLength(1);
+    expect(await store.deleteDedicatedNumber('PN_1')).toBe(true);
+    expect(await store.getDedicatedNumberBySid('PN_1')).toBeNull();
   });
 });

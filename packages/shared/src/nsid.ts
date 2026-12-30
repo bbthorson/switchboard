@@ -12,14 +12,22 @@ export const SWITCHBOARD_SERVICE_ID = 'switchboard';
  * bodies so phone numbers never appear in URL query strings or access logs.
  */
 export const SWITCHBOARD_METHOD = {
+  // Job 2: Off-protocol identity
   resolveOffProtocol: `${SWITCHBOARD_NS}.resolveOffProtocol`,
   bindPhone: `${SWITCHBOARD_NS}.bindPhone`,
   unbindPhone: `${SWITCHBOARD_NS}.unbindPhone`,
+  issueCallerVerification: `${SWITCHBOARD_NS}.issueCallerVerification`,
+  verifyCallerToken: `${SWITCHBOARD_NS}.verifyCallerToken`,
+
+  // Job 3: Call screening, routing & telecom
   getRouting: `${SWITCHBOARD_NS}.getRouting`,
   putScreeningConfig: `${SWITCHBOARD_NS}.putScreeningConfig`,
   getScreeningConfig: `${SWITCHBOARD_NS}.getScreeningConfig`,
-  issueCallerVerification: `${SWITCHBOARD_NS}.issueCallerVerification`,
-  verifyCallerToken: `${SWITCHBOARD_NS}.verifyCallerToken`,
+  lookupPhone: `${SWITCHBOARD_NS}.lookupPhone`,
+  sendSms: `${SWITCHBOARD_NS}.sendSms`,
+  provisionNumber: `${SWITCHBOARD_NS}.provisionNumber`,
+  releaseNumber: `${SWITCHBOARD_NS}.releaseNumber`,
+  placeCall: `${SWITCHBOARD_NS}.placeCall`,
 } as const;
 
 export type SwitchboardMethod = (typeof SWITCHBOARD_METHOD)[keyof typeof SWITCHBOARD_METHOD];

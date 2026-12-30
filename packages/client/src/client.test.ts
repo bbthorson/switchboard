@@ -61,4 +61,46 @@ describe('SwitchboardClient', () => {
     });
     expect(new SwitchboardError(404, 'NotFound', 'missing').code).toBe('NotFound');
   });
+
+  it('calls telephony parity methods over POST JSON', async () => {
+    const responses: Record<string, unknown> = {
+      [SWITCHBOARD_METHOD.lookupPhone]: {
+        lineType: 'mobile',
+        carrier: 'Verizon',
+        mobileCountryCode: '311',
+        mobileNetworkCode: '480',
+      },
+      [SWITCHBOARD_METHOD.sendSms]: { sent: true },
+      [SWITCHBOARD_METHOD.provisionNumber]: {
+        sid: 'PN123',
+        phoneNumber: '+15550001111',
+        ownerDid: 'did:plc:alice1234567890abcdef1234',
+      },
+      [SWITCHBOARD_METHOD.releaseNumber]: { released: true },
+      [SWITCHBOARD_METHOD.placeCall]: { callSid: 'CA123' },
+    };
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      const lxm = String(url).split('/xrpc/')[1] ?? '';
+      return new Response(JSON.stringify(responses[lxm]), { status: 200 });
+    });
+    const client = new SwitchboardClient({
+      transport: createServiceAuthSwitchboardTransport({
+        baseUrl: 'https://switchboard.example',
+        getToken: async () => 'tok',
+        fetchImpl,
+      }),
+    });
+
+    expect((await client.lookupPhone({ phone: '+15551234567' })).carrier).toBe('Verizon');
+    expect((await client.sendSms({ to: '+15551234567', body: 'hi' })).sent).toBe(true);
+    expect(
+      (await client.provisionNumber({ ownerDid: 'did:plc:alice1234567890abcdef1234', country: 'US' })).sid,
+    ).toBe('PN123');
+    expect(
+      (await client.releaseNumber({ sid: 'PN123', ownerDid: 'did:plc:alice1234567890abcdef1234' })).released,
+    ).toBe(true);
+    expect(
+      (await client.placeCall({ to: '+15551234567', callbackUrl: 'https://example.com/twiml' })).callSid,
+    ).toBe('CA123');
+  });
 });

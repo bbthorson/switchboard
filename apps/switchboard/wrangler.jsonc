@@ -28,12 +28,16 @@
     "PROVISION_CALLER_DIDS": "",
     // Bouncer service used for cross-app list screening (e.g. kinship:support, dialer:blocked).
     "BOUNCER_BASE_URL": "https://bouncer.bbthorson.workers.dev",
-    "BOUNCER_DID": "did:web:bouncer.bbthorson.workers.dev"
+    "BOUNCER_DID": "did:web:bouncer.bbthorson.workers.dev",
+    // Outbound voice/SMS geo-permission calling codes. Default = NANP (+1) only.
+    "TELEPHONY_ALLOWED_CALLING_CODES": "1"
   },
   // Secrets (set via `wrangler secret put`):
-  //   PHONE_HASH_PEPPER     - HMAC key for phone_hash
-  //   TWILIO_AUTH_TOKEN     - X-Twilio-Signature verification
-  //   SWITCHBOARD_SIGNING_JWK - optional ES256 private JWK for outbound Bouncer service-auth
+  //   PHONE_HASH_PEPPER       - HMAC key for phone_hash
+  //   TWILIO_AUTH_TOKEN       - X-Twilio-Signature verification & REST API auth
+  //   TWILIO_ACCOUNT_SID      - Twilio Account SID (enables Lookup v2, SMS, numbers, calls)
+  //   TWILIO_PHONE_NUMBER     - Default E.164 Twilio sender number
+  //   SWITCHBOARD_SIGNING_JWK - ES256 private JWK for outbound Bouncer service-auth
   "triggers": {
     "crons": ["23 * * * *"]
   }

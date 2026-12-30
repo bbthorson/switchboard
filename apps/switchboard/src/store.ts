@@ -72,6 +72,15 @@ export interface BindPhoneResult {
   downgradePrevented: boolean;
 }
 
+export interface DedicatedNumberRecord {
+  sid: string;
+  ownerDid: string;
+  ownerUid: string | null;
+  phoneNumber: string;
+  phoneHash: string;
+  createdAt: number;
+}
+
 export interface SwitchboardStore {
   getBindingsByPhoneHash(phoneHash: string): Promise<{ verified: PhoneBindingRecord | null; unverified: PhoneBindingRecord | null }>;
   getBindingByUid(uid: string): Promise<PhoneBindingRecord | null>;
@@ -91,6 +100,12 @@ export interface SwitchboardStore {
   putScreeningConfig(record: ScreeningConfigRecord): Promise<ScreeningConfigRecord>;
   getScreeningConfigByDid(ownerDid: string): Promise<ScreeningConfigRecord | null>;
   getScreeningConfigByUid(ownerUid: string): Promise<ScreeningConfigRecord | null>;
+
+  putDedicatedNumber(record: DedicatedNumberRecord): Promise<DedicatedNumberRecord>;
+  getDedicatedNumberBySid(sid: string): Promise<DedicatedNumberRecord | null>;
+  getDedicatedNumberByPhoneHash(phoneHash: string): Promise<DedicatedNumberRecord | null>;
+  listDedicatedNumbersByOwner(ownerDid: string): Promise<DedicatedNumberRecord[]>;
+  deleteDedicatedNumber(sid: string): Promise<boolean>;
 }
 
 export class MemoryStore implements SwitchboardStore {
@@ -98,6 +113,7 @@ export class MemoryStore implements SwitchboardStore {
   private optOuts = new Map<string, number>();
   private verifications = new Map<string, CallerVerificationRecord>();
   private configs = new Map<string, ScreeningConfigRecord>();
+  private numbers = new Map<string, DedicatedNumberRecord>();
 
   async getBindingsByPhoneHash(phoneHash: string) {
     let verified: PhoneBindingRecord | null = null;
@@ -246,5 +262,30 @@ export class MemoryStore implements SwitchboardStore {
       if (c.ownerUid === ownerUid) return { ...c };
     }
     return null;
+  }
+
+  async putDedicatedNumber(record: DedicatedNumberRecord) {
+    this.numbers.set(record.sid, { ...record });
+    return { ...record };
+  }
+
+  async getDedicatedNumberBySid(sid: string) {
+    const found = this.numbers.get(sid);
+    return found ? { ...found } : null;
+  }
+
+  async getDedicatedNumberByPhoneHash(phoneHash: string) {
+    for (const n of this.numbers.values()) {
+      if (n.phoneHash === phoneHash) return { ...n };
+    }
+    return null;
+  }
+
+  async listDedicatedNumbersByOwner(ownerDid: string) {
+    return [...this.numbers.values()].filter((n) => n.ownerDid === ownerDid).map((n) => ({ ...n }));
+  }
+
+  async deleteDedicatedNumber(sid: string) {
+    return this.numbers.delete(sid);
   }
 }

@@ -1,11 +1,19 @@
 import {
   BindPhoneInputSchema,
+  getForwardingInstructions,
   GetRoutingInputSchema,
   GetScreeningConfigInputSchema,
+  isAllowedDestination,
   IssueCallerVerificationInputSchema,
+  LookupPhoneInputSchema,
   parseStirVerstat,
+  PlaceCallInputSchema,
+  ProvisionNumberInputSchema,
   PutScreeningConfigInputSchema,
+  ReleaseNumberInputSchema,
+  type ReplyCallerProvenance,
   ResolveOffProtocolIdentityInputSchema,
+  SendSmsInputSchema,
   SWITCHBOARD_METHOD,
   SWITCHBOARD_SERVICE_ID,
   UnbindPhoneInputSchema,
@@ -17,12 +25,23 @@ import { type BouncerChecker, NoopBouncerChecker } from './bouncer';
 import { evaluateCallScreening, resolveOffProtocolIdentity } from './identity-service';
 import { hashPhone } from './phone-hash';
 import { type ScreeningConfigRecord, type SwitchboardStore, toScreeningConfigDto } from './store';
+import { isTwilioPlayable } from './twilio/playable-audio';
+import type { TwilioRestClient } from './twilio/rest';
 import { verifyTwilioSignature } from './twilio/signature';
-import { twimlReject, twimlSay, twimlSms, twimlVoicemail } from './twilio/twiml';
+import { twimlGatherMenu, twimlReject, twimlSay, twimlSms, twimlVoicemail } from './twilio/twiml';
 
 export { SWITCHBOARD_SERVICE_ID };
 
 export type CallerVerifier = (req: Request, lxm: string) => Promise<string | null>;
+
+export interface RecordingCompleteEvent {
+  ownerDid: string;
+  promptPostId: string;
+  recordingUrl: string;
+  recordingSid?: string;
+  callerPhone?: string;
+  provenance: ReplyCallerProvenance;
+}
 
 export interface AppDeps {
   store: SwitchboardStore;
@@ -32,6 +51,11 @@ export interface AppDeps {
   /** Subset allowed for privileged mutations & createUnverified=true. Empty = fail closed. */
   provisionCallerDids: ReadonlySet<string>;
   bouncer?: BouncerChecker;
+  twilioClient?: TwilioRestClient;
+  /** Comma-separated E.164 calling codes allowed for outbound voice/SMS. Defaults to `"1"` (NANP). */
+  allowedCallingCodes?: string;
+  probePlayableAudio?: (url: string) => Promise<boolean>;
+  onRecordingComplete?: (event: RecordingCompleteEvent) => Promise<void>;
   phoneHashPepper?: string;
   twilioAuthToken?: string;
   publicBaseUrl: string;
@@ -47,7 +71,7 @@ const DidSchema = z.string().regex(/^did:[a-z]+:[a-zA-Z0-9._:%-]+$/);
 const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT']);
 const START_WORDS = new Set(['START', 'YES', 'UNSTOP']);
 
-const xrpcFail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 501, error: string, message: string) =>
+const xrpcFail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 501 | 503, error: string, message: string) =>
   c.json({ error, message }, status);
 
 function newVerificationToken(): string {
@@ -65,9 +89,22 @@ async function parseFormParams(req: Request): Promise<Record<string, string>> {
   return params;
 }
 
+function buildRecordActionUrl(opts: {
+  ownerDid: string;
+  promptPostId: string;
+  stirVerstat?: string;
+  forwarded?: boolean;
+}): string {
+  const qs = new URLSearchParams({ ownerDid: opts.ownerDid, promptPostId: opts.promptPostId });
+  if (opts.stirVerstat) qs.set('stirVerstat', opts.stirVerstat);
+  if (opts.forwarded) qs.set('forwarded', '1');
+  return `/webhooks/twilio/record?${qs.toString()}`;
+}
+
 export function createApp(deps: AppDeps) {
   const now = deps.now ?? (() => new Date());
   const bouncer = deps.bouncer ?? new NoopBouncerChecker();
+  const probePlayable = deps.probePlayableAudio ?? ((url: string) => isTwilioPlayable(url));
   const identityDeps = { store: deps.store, bouncer, pepper: deps.phoneHashPepper, now };
 
   const app = new Hono<Vars>();
@@ -165,7 +202,6 @@ export function createApp(deps: AppDeps) {
       const parsed = IssueCallerVerificationInputSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) return xrpcFail(c, 400, 'InvalidRequest', parsed.error.message);
 
-      // Invariant: TN-Validation-Failed* suppresses confirmation SMS.
       if (parseStirVerstat(parsed.data.stirVerstat) === 'failed') {
         return c.json({ suppressed: true, reason: 'stir_failed' as const });
       }
@@ -216,7 +252,7 @@ export function createApp(deps: AppDeps) {
     },
   );
 
-  // --- Job 3: Call screening & voicemail routing ---
+  // --- Job 3: Call screening, routing & telecom ---
 
   app.post(`/xrpc/${SWITCHBOARD_METHOD.putScreeningConfig}`, requireAllowedApp(SWITCHBOARD_METHOD.putScreeningConfig), async (c) => {
     const parsed = PutScreeningConfigInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -287,6 +323,105 @@ export function createApp(deps: AppDeps) {
     return c.json({ default: config.defaultTarget, options: config.options }, 200);
   });
 
+  app.post(`/xrpc/${SWITCHBOARD_METHOD.lookupPhone}`, requireAllowedApp(SWITCHBOARD_METHOD.lookupPhone), async (c) => {
+    const parsed = LookupPhoneInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return xrpcFail(c, 400, 'InvalidRequest', parsed.error.message);
+
+    if (!deps.twilioClient) {
+      return xrpcFail(c, 503, 'NotConfigured', 'Twilio Lookup is not configured');
+    }
+    const result = await deps.twilioClient.lookupLineType(parsed.data.phone);
+    const forwardingInstructions = parsed.data.forwardingNumber
+      ? getForwardingInstructions(result.carrier, parsed.data.forwardingNumber, parsed.data.appName)
+      : undefined;
+    return c.json({ ...result, ...(forwardingInstructions ? { forwardingInstructions } : {}) }, 200);
+  });
+
+  app.post(`/xrpc/${SWITCHBOARD_METHOD.sendSms}`, requireAllowedApp(SWITCHBOARD_METHOD.sendSms, true), async (c) => {
+    const parsed = SendSmsInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return xrpcFail(c, 400, 'InvalidRequest', parsed.error.message);
+
+    if (parseStirVerstat(parsed.data.stirVerstat) === 'failed') {
+      return c.json({ sent: false, suppressedReason: 'stir_failed' as const });
+    }
+    const phoneHash = await hashPhone(parsed.data.to, deps.phoneHashPepper);
+    if (await deps.store.isSmsOptedOut(phoneHash)) {
+      return c.json({ sent: false, suppressedReason: 'sms_opted_out' as const });
+    }
+    if (!isAllowedDestination(parsed.data.to, deps.allowedCallingCodes)) {
+      return c.json({ sent: false, suppressedReason: 'geo_blocked' as const });
+    }
+    if (!deps.twilioClient) {
+      return c.json({ sent: false, suppressedReason: 'not_configured' as const });
+    }
+    const ok = await deps.twilioClient.sendSms({ to: parsed.data.to, body: parsed.data.body });
+    return c.json(ok ? { sent: true } : { sent: false, suppressedReason: 'provider_error' as const });
+  });
+
+  app.post(`/xrpc/${SWITCHBOARD_METHOD.provisionNumber}`, requireAllowedApp(SWITCHBOARD_METHOD.provisionNumber, true), async (c) => {
+    const parsed = ProvisionNumberInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return xrpcFail(c, 400, 'InvalidRequest', parsed.error.message);
+    if (!deps.twilioClient) {
+      return xrpcFail(c, 503, 'NotConfigured', 'Twilio credentials are not configured');
+    }
+
+    const ownerTag = parsed.data.ownerUid ?? parsed.data.ownerDid;
+    const voiceUrl = `${deps.publicBaseUrl.replace(/\/+$/, '')}/webhooks/twilio/voice`;
+    const purchased = await deps.twilioClient.provisionNumber({
+      ownerTag,
+      voiceUrl,
+      country: parsed.data.country,
+    });
+    const phoneHash = await hashPhone(purchased.phoneNumber, deps.phoneHashPepper);
+    await deps.store.putDedicatedNumber({
+      sid: purchased.sid,
+      ownerDid: parsed.data.ownerDid,
+      ownerUid: parsed.data.ownerUid ?? null,
+      phoneNumber: purchased.phoneNumber,
+      phoneHash,
+      createdAt: now().getTime(),
+    });
+    return c.json({ sid: purchased.sid, phoneNumber: purchased.phoneNumber, ownerDid: parsed.data.ownerDid }, 200);
+  });
+
+  app.post(`/xrpc/${SWITCHBOARD_METHOD.releaseNumber}`, requireAllowedApp(SWITCHBOARD_METHOD.releaseNumber, true), async (c) => {
+    const parsed = ReleaseNumberInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return xrpcFail(c, 400, 'InvalidRequest', parsed.error.message);
+    if (!deps.twilioClient) {
+      return xrpcFail(c, 503, 'NotConfigured', 'Twilio credentials are not configured');
+    }
+
+    const existing = await deps.store.getDedicatedNumberBySid(parsed.data.sid);
+    if (existing && existing.ownerDid !== parsed.data.ownerDid) {
+      return xrpcFail(c, 403, 'Forbidden', 'number does not belong to ownerDid');
+    }
+    const expectedOwnerTag = parsed.data.ownerUid ?? existing?.ownerUid ?? parsed.data.ownerDid;
+    try {
+      await deps.twilioClient.releaseNumber({ sid: parsed.data.sid, expectedOwnerTag });
+    } catch (err) {
+      return xrpcFail(c, 403, 'Forbidden', err instanceof Error ? err.message : 'refused to release number');
+    }
+    await deps.store.deleteDedicatedNumber(parsed.data.sid);
+    return c.json({ released: true }, 200);
+  });
+
+  app.post(`/xrpc/${SWITCHBOARD_METHOD.placeCall}`, requireAllowedApp(SWITCHBOARD_METHOD.placeCall, true), async (c) => {
+    const parsed = PlaceCallInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return xrpcFail(c, 400, 'InvalidRequest', parsed.error.message);
+    if (!isAllowedDestination(parsed.data.to, deps.allowedCallingCodes)) {
+      return xrpcFail(c, 403, 'GeoBlocked', 'destination calling code is not allowed');
+    }
+    if (!deps.twilioClient) {
+      return xrpcFail(c, 503, 'NotConfigured', 'Twilio credentials are not configured');
+    }
+    const result = await deps.twilioClient.placeCall({
+      to: parsed.data.to,
+      from: parsed.data.from,
+      url: parsed.data.callbackUrl,
+    });
+    return c.json(result, 200);
+  });
+
   // --- Twilio inbound webhooks (HTTP plane, signature-verified when configured) ---
 
   const verifyTwilio = async (c: Context, params: Record<string, string>): Promise<boolean> => {
@@ -300,16 +435,28 @@ export function createApp(deps: AppDeps) {
     });
   };
 
-  app.post('/webhooks/twilio/voice', async (c) => {
+  const resolvePlayableUrl = async (audioUrl: string | undefined): Promise<string | undefined> => {
+    if (!audioUrl) return undefined;
+    return (await probePlayable(audioUrl)) ? audioUrl : undefined;
+  };
+
+  const handleIncomingVoice = async (c: Context) => {
     const params = await parseFormParams(c.req.raw);
     if (!(await verifyTwilio(c, params))) {
       return c.text('Invalid Twilio signature', 403);
     }
 
-    const ownerDid = c.req.query('ownerDid');
+    let ownerDid = c.req.query('ownerDid') ?? undefined;
     const callerPhone = params.From;
+    const toNumber = params.To ?? params.Called;
     const stirVerstat = params.StirVerstat;
     const forwarded = Boolean(params.ForwardedFrom || params.Diversion);
+
+    if (!ownerDid && toNumber) {
+      const toHash = await hashPhone(toNumber, deps.phoneHashPepper);
+      const dedicated = await deps.store.getDedicatedNumberByPhoneHash(toHash);
+      ownerDid = dedicated?.ownerDid;
+    }
 
     c.header('content-type', 'text/xml; charset=utf-8');
     if (!ownerDid) {
@@ -334,13 +481,132 @@ export function createApp(deps: AppDeps) {
     if (decision.action === 'allow_bypass') {
       return c.body(twimlSay('Connecting your call.'), 200);
     }
+
+    const playableUrl = await resolvePlayableUrl(config.defaultTarget?.audioUrl);
+    if (config.options.length > 0) {
+      const handleQs = new URLSearchParams({ ownerDid });
+      if (stirVerstat) handleQs.set('stirVerstat', stirVerstat);
+      if (forwarded) handleQs.set('forwarded', '1');
+      const recUrl = config.defaultTarget
+        ? buildRecordActionUrl({ ownerDid, promptPostId: config.defaultTarget.postId, stirVerstat, forwarded })
+        : undefined;
+      return c.body(
+        twimlGatherMenu({
+          greetingAudioUrl: playableUrl,
+          greetingText: config.defaultTarget?.title ? `You have reached ${config.defaultTarget.title}.` : undefined,
+          options: config.options,
+          actionUrl: `/webhooks/twilio/handle-input?${handleQs.toString()}`,
+          recordActionUrl: recUrl,
+        }),
+        200,
+      );
+    }
+
+    const recUrl = config.defaultTarget
+      ? buildRecordActionUrl({ ownerDid, promptPostId: config.defaultTarget.postId, stirVerstat, forwarded })
+      : undefined;
     return c.body(
       twimlVoicemail({
-        audioUrl: config.defaultTarget?.audioUrl,
+        audioUrl: playableUrl,
         message: config.defaultTarget?.title ? `Please leave a message for ${config.defaultTarget.title}.` : undefined,
+        recordActionUrl: recUrl,
       }),
       200,
     );
+  };
+
+  app.post('/webhooks/twilio/voice', handleIncomingVoice);
+  app.post('/webhooks/sip', handleIncomingVoice);
+
+  app.post('/webhooks/twilio/handle-input', async (c) => {
+    const params = await parseFormParams(c.req.raw);
+    if (!(await verifyTwilio(c, params))) {
+      return c.text('Invalid Twilio signature', 403);
+    }
+
+    const ownerDid = c.req.query('ownerDid') ?? '';
+    const digits = (params.Digits ?? '').trim();
+    const stirVerstat = params.StirVerstat ?? c.req.query('stirVerstat') ?? undefined;
+    const forwarded = c.req.query('forwarded') === '1' ? true : undefined;
+
+    c.header('content-type', 'text/xml; charset=utf-8');
+    const config = ownerDid ? await deps.store.getScreeningConfigByDid(ownerDid) : null;
+    if (!config) {
+      return c.body(twimlSay('This voicemail box is not configured.', true), 200);
+    }
+
+    const matched = config.options.find((o) => o.extension === digits);
+    const target = matched ?? config.defaultTarget;
+    if (!target) {
+      return c.body(twimlSay('No voicemail target is configured.', true), 200);
+    }
+
+    const playableUrl = await resolvePlayableUrl(target.audioUrl);
+    const fallbackNotice = matched
+      ? `Please leave a message for ${target.title}.`
+      : `That extension was not recognized. Please leave a message for ${target.title}.`;
+    return c.body(
+      twimlVoicemail({
+        audioUrl: playableUrl,
+        message: fallbackNotice,
+        recordActionUrl: buildRecordActionUrl({ ownerDid, promptPostId: target.postId, stirVerstat, forwarded }),
+      }),
+      200,
+    );
+  });
+
+  app.post('/webhooks/twilio/record', async (c) => {
+    const params = await parseFormParams(c.req.raw);
+    if (!(await verifyTwilio(c, params))) {
+      return c.text('Invalid Twilio signature', 403);
+    }
+
+    const ownerDid = c.req.query('ownerDid') ?? '';
+    const promptPostId = c.req.query('promptPostId') ?? '';
+    const stirVerstat = params.StirVerstat ?? c.req.query('stirVerstat') ?? undefined;
+    const forwarded = c.req.query('forwarded') === '1' ? true : undefined;
+    const recordingUrl = params.RecordingUrl;
+    const recordingSid = params.RecordingSid;
+    const callerPhone = params.From;
+
+    c.header('content-type', 'text/xml; charset=utf-8');
+    if (!ownerDid || !promptPostId || !recordingUrl) {
+      return c.body(twimlSay('Error saving recording.', true), 200);
+    }
+
+    const resolution = await resolveOffProtocolIdentity(identityDeps, {
+      channel: 'phone',
+      identifier: callerPhone ?? '',
+      evidence: { stirVerstat, forwarded },
+      createUnverified: false,
+    });
+    const provenance: ReplyCallerProvenance = {
+      channel: 'phone',
+      confidence: resolution.confidence,
+      ...(resolution.stirAttestation ? { stirAttestation: resolution.stirAttestation } : {}),
+      ...(forwarded !== undefined ? { forwarded } : {}),
+      ...(resolution.verifiedAt ? { verifiedAt: resolution.verifiedAt } : {}),
+    };
+
+    if (deps.onRecordingComplete) {
+      try {
+        await deps.onRecordingComplete({ ownerDid, promptPostId, recordingUrl, recordingSid, callerPhone, provenance });
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'recording_complete_error', error: String(err) }));
+        return c.body(twimlSay('An error occurred while saving your message.', true), 200);
+      }
+    }
+
+    return c.body(twimlSay('Thank you. Your message has been delivered.', true), 200);
+  });
+
+  app.post('/webhooks/twilio/verify-callback', async (c) => {
+    const params = await parseFormParams(c.req.raw);
+    if (!(await verifyTwilio(c, params))) {
+      return c.text('Invalid Twilio signature', 403);
+    }
+    c.header('content-type', 'text/xml; charset=utf-8');
+    return c.body(twimlSay('Call forwarding verification complete.', true), 200);
   });
 
   app.post('/webhooks/twilio/sms', async (c) => {

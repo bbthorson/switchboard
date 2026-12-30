@@ -4,6 +4,7 @@ import { createServiceAuthVerifier, parseDidSet } from './auth/service-auth';
 import { loadSigningKey } from './auth/signing-key';
 import { createHttpBouncerChecker, NoopBouncerChecker } from './bouncer';
 import { D1Store } from './d1-store';
+import { createTwilioRestClient } from './twilio/rest';
 
 export interface Env {
   DB: D1Database;
@@ -13,10 +14,14 @@ export interface Env {
   ALLOWED_CALLER_DIDS?: string;
   /** Comma-separated subset allowed for privileged mutations & createUnverified=true. */
   PROVISION_CALLER_DIDS?: string;
+  /** Comma-separated E.164 calling codes allowed for outbound voice/SMS. Defaults to "1" (NANP). */
+  TELEPHONY_ALLOWED_CALLING_CODES?: string;
   BOUNCER_BASE_URL?: string;
   BOUNCER_DID?: string;
   PHONE_HASH_PEPPER?: string;
+  TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
+  TWILIO_PHONE_NUMBER?: string;
   /** Optional ES256 private JWK for signing outbound Bouncer service-auth JWTs. */
   SWITCHBOARD_SIGNING_JWK?: string;
   /** Local dev only: trust `x-dev-did`. Never set in production. */
@@ -49,11 +54,22 @@ export default {
           })
         : new NoopBouncerChecker();
 
+    const twilioClient =
+      env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN
+        ? createTwilioRestClient({
+            accountSid: env.TWILIO_ACCOUNT_SID,
+            authToken: env.TWILIO_AUTH_TOKEN,
+            fromNumber: env.TWILIO_PHONE_NUMBER,
+          })
+        : undefined;
+
     const app = createApp({
       store,
       allowedCallerDids: parseDidSet(env.ALLOWED_CALLER_DIDS),
       provisionCallerDids: parseDidSet(env.PROVISION_CALLER_DIDS),
+      allowedCallingCodes: env.TELEPHONY_ALLOWED_CALLING_CODES,
       bouncer,
+      twilioClient,
       phoneHashPepper: env.PHONE_HASH_PEPPER,
       twilioAuthToken: env.TWILIO_AUTH_TOKEN,
       publicBaseUrl: env.PUBLIC_BASE_URL,

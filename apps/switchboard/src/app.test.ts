@@ -1,8 +1,9 @@
 import { SWITCHBOARD_METHOD } from '@bbthorson/switchboard-shared';
 import { describe, expect, it, vi } from 'vitest';
-import { createApp } from './app';
+import { createApp, type RecordingCompleteEvent } from './app';
 import type { BouncerChecker } from './bouncer';
 import { MemoryStore } from './store';
+import type { TwilioRestClient } from './twilio/rest';
 
 async function readJson<T = Record<string, unknown>>(res: Response): Promise<T> {
   return (await res.json()) as T;
@@ -27,6 +28,10 @@ function makeApp(opts: {
   allowedCallerDids?: ReadonlySet<string>;
   provisionCallerDids?: ReadonlySet<string>;
   bouncer?: BouncerChecker;
+  twilioClient?: TwilioRestClient;
+  allowedCallingCodes?: string;
+  probePlayableAudio?: (url: string) => Promise<boolean>;
+  onRecordingComplete?: (event: RecordingCompleteEvent) => Promise<void>;
   now?: () => Date;
 } = {}) {
   const store = new MemoryStore();
@@ -36,6 +41,10 @@ function makeApp(opts: {
     allowedCallerDids: opts.allowedCallerDids ?? new Set([VOXPOP_APP, DIALER_APP]),
     provisionCallerDids: opts.provisionCallerDids ?? new Set([VOXPOP_APP]),
     bouncer: opts.bouncer,
+    twilioClient: opts.twilioClient,
+    allowedCallingCodes: opts.allowedCallingCodes,
+    probePlayableAudio: opts.probePlayableAudio ?? (async () => true),
+    onRecordingComplete: opts.onRecordingComplete,
     phoneHashPepper: 'test-pepper',
     publicBaseUrl: 'https://switchboard.example',
     switchboardDid: 'did:web:switchboard.example',
@@ -77,7 +86,6 @@ describe('Switchboard app', () => {
     const now = new Date('2026-12-30T00:00:00.000Z');
     const { app } = makeApp({ now: () => now });
 
-    // Bind SMS-verified owner
     const smsBind = await app.request(
       xrpc(SWITCHBOARD_METHOD.bindPhone),
       jsonPost({ uid: 'u_bob', did: BOB_DID, phone: '+15551234567', method: 'sms_otp' }, VOXPOP_APP),
@@ -85,7 +93,6 @@ describe('Switchboard app', () => {
     expect(smsBind.status).toBe(200);
     expect((await readJson<{ downgradePrevented: boolean }>(smsBind)).downgradePrevented).toBe(false);
 
-    // Carrier STIR A re-bind must NOT downgrade sms_otp
     const carrierBind = await app.request(
       xrpc(SWITCHBOARD_METHOD.bindPhone),
       jsonPost({ uid: 'u_bob', phone: '+15551234567', method: 'carrier_stir_a' }, VOXPOP_APP),
@@ -94,7 +101,6 @@ describe('Switchboard app', () => {
     expect(carrierJson.verificationMethod).toBe('sms_otp');
     expect(carrierJson.downgradePrevented).toBe(true);
 
-    // STIR failed must NEVER attribute to Bob's verified DID
     const failed = await app.request(
       xrpc(SWITCHBOARD_METHOD.resolveOffProtocol),
       jsonPost(
@@ -107,7 +113,6 @@ describe('Switchboard app', () => {
     expect(failedJson.stirAttestation).toBe('failed');
     expect(failedJson.did).toBeUndefined();
 
-    // Forwarded call with stripped header must NOT attribute via voice alone
     const fwd = await app.request(
       xrpc(SWITCHBOARD_METHOD.resolveOffProtocol),
       jsonPost(
@@ -132,13 +137,11 @@ describe('Switchboard app', () => {
     };
     const { app } = makeApp({ bouncer, now: () => now });
 
-    // Bind Bob with carrier_stir_a (90-day TTL)
     await app.request(
       xrpc(SWITCHBOARD_METHOD.bindPhone),
       jsonPost({ uid: 'u_bob', did: BOB_DID, phone: '+15551112222', method: 'carrier_stir_a' }, VOXPOP_APP),
     );
 
-    // Alice configures Bouncer rules (allow kinship:support, block dialer:blocked)
     await app.request(
       xrpc(SWITCHBOARD_METHOD.putScreeningConfig),
       jsonPost(
@@ -157,7 +160,6 @@ describe('Switchboard app', () => {
       ),
     );
 
-    // 1. Fresh STIR A caller in kinship:support -> allow_bypass via Bouncer
     const okRes = await app.request(
       xrpc(SWITCHBOARD_METHOD.getRouting),
       jsonPost({ did: ALICE_DID, callerPhone: '+15551112222', stirVerstat: 'TN-Validation-Passed-A' }, DIALER_APP),
@@ -170,7 +172,6 @@ describe('Switchboard app', () => {
       reason: 'bouncer_list_attested',
     });
 
-    // 2. If also in dialer:blocked, block rule wins over allow rule
     memberLists.add('dialer:blocked');
     const blkRes = await app.request(
       xrpc(SWITCHBOARD_METHOD.getRouting),
@@ -181,7 +182,6 @@ describe('Switchboard app', () => {
     expect(blkJson.screening.reason).toBe('bouncer_list_blocked');
     memberLists.delete('dialer:blocked');
 
-    // 3. STIR failed skips Bouncer and falls back to voicemail_only
     const badRes = await app.request(
       xrpc(SWITCHBOARD_METHOD.getRouting),
       jsonPost({ did: ALICE_DID, callerPhone: '+15551112222', stirVerstat: 'TN-Validation-Failed' }, DIALER_APP),
@@ -190,7 +190,6 @@ describe('Switchboard app', () => {
     expect(badJson.screening.action).toBe('voicemail_only');
     expect(badJson.screening.reason).toBe('allowlist_stir_failed');
 
-    // 4. After 91 days, carrier_stir_a binding is stale -> skips Bouncer and returns allowlist_binding_stale
     now = new Date(now.getTime() + 91 * 24 * 60 * 60 * 1000);
     const staleRes = await app.request(
       xrpc(SWITCHBOARD_METHOD.getRouting),
@@ -204,7 +203,6 @@ describe('Switchboard app', () => {
   it('suppresses SMS verification on STIR failure and STOP opt-out, and serves Twilio TwiML', async () => {
     const { app } = makeApp();
 
-    // STIR failed suppresses verification token creation
     const stirSup = await app.request(
       xrpc(SWITCHBOARD_METHOD.issueCallerVerification),
       jsonPost(
@@ -219,7 +217,6 @@ describe('Switchboard app', () => {
     );
     expect(await stirSup.json()).toEqual({ suppressed: true, reason: 'stir_failed' });
 
-    // Inbound STOP SMS opts out caller
     const stopRes = await app.request('/webhooks/twilio/sms', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -234,7 +231,6 @@ describe('Switchboard app', () => {
     );
     expect(await optSup.json()).toEqual({ suppressed: true, reason: 'sms_opted_out' });
 
-    // Inbound START resubscribes caller -> verification token issued and verified
     await app.request('/webhooks/twilio/sms', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -251,7 +247,6 @@ describe('Switchboard app', () => {
     );
     expect(await verified.json()).toMatchObject({ verified: true, uid: 'unv_1', promptPostId: 'p_1' });
 
-    // Inbound voice webhook returns voicemail TwiML with audioUrl when configured
     await app.request(
       xrpc(SWITCHBOARD_METHOD.putScreeningConfig),
       jsonPost(
@@ -271,5 +266,139 @@ describe('Switchboard app', () => {
     const xml = await voice.text();
     expect(xml).toContain('<Play>https://cdn.example/hi.mp3</Play>');
     expect(xml).toContain('<Record');
+  });
+
+  it('supports lookupPhone, geo-gated sendSms/placeCall, dedicated numbers, and IVR Gather/record webhooks', async () => {
+    const twilioClient: TwilioRestClient = {
+      lookupLineType: vi.fn(async () => ({
+        lineType: 'mobile',
+        carrier: 'Verizon Wireless',
+        mobileCountryCode: '311',
+        mobileNetworkCode: '480',
+      })),
+      sendSms: vi.fn(async () => true),
+      provisionNumber: vi.fn(async () => ({ sid: 'PN_ALICE', phoneNumber: '+15552223333' })),
+      releaseNumber: vi.fn(async () => {}),
+      placeCall: vi.fn(async () => ({ callSid: 'CA_99' })),
+    };
+    const onRecordingComplete = vi.fn(async () => {});
+    const { app } = makeApp({
+      twilioClient,
+      onRecordingComplete,
+      probePlayableAudio: async (url) => url.endsWith('.mp3'),
+    });
+
+    // lookupPhone with carrier forwarding instructions
+    const lookup = await app.request(
+      xrpc(SWITCHBOARD_METHOD.lookupPhone),
+      jsonPost({ phone: '+15551234567', forwardingNumber: '+15552223333', appName: 'Dialer' }, DIALER_APP),
+    );
+    expect(lookup.status).toBe(200);
+    const lookupJson = await readJson<{ carrier: string; forwardingInstructions: { isKnownCarrier: boolean } }>(lookup);
+    expect(lookupJson.carrier).toBe('Verizon Wireless');
+    expect(lookupJson.forwardingInstructions.isKnownCarrier).toBe(true);
+
+    // sendSms geo-blocked outside +1, succeeds for +1, suppressed on STIR failed
+    const geoSms = await app.request(
+      xrpc(SWITCHBOARD_METHOD.sendSms),
+      jsonPost({ to: '+442079460958', body: 'hi' }, VOXPOP_APP),
+    );
+    expect(await geoSms.json()).toEqual({ sent: false, suppressedReason: 'geo_blocked' });
+
+    const stirSms = await app.request(
+      xrpc(SWITCHBOARD_METHOD.sendSms),
+      jsonPost({ to: '+15551234567', body: 'hi', stirVerstat: 'TN-Validation-Failed' }, VOXPOP_APP),
+    );
+    expect(await stirSms.json()).toEqual({ sent: false, suppressedReason: 'stir_failed' });
+
+    const okSms = await app.request(
+      xrpc(SWITCHBOARD_METHOD.sendSms),
+      jsonPost({ to: '+15551234567', body: 'Confirm reply' }, VOXPOP_APP),
+    );
+    expect(await okSms.json()).toEqual({ sent: true });
+
+    // placeCall geo-blocked outside +1, succeeds for +1
+    const geoCall = await app.request(
+      xrpc(SWITCHBOARD_METHOD.placeCall),
+      jsonPost({ to: '+442079460958', callbackUrl: 'https://switchboard.example/webhooks/twilio/verify-callback' }, VOXPOP_APP),
+    );
+    expect(geoCall.status).toBe(403);
+
+    const okCall = await app.request(
+      xrpc(SWITCHBOARD_METHOD.placeCall),
+      jsonPost({ to: '+15551234567', callbackUrl: 'https://switchboard.example/webhooks/twilio/verify-callback' }, VOXPOP_APP),
+    );
+    expect(await okCall.json()).toEqual({ callSid: 'CA_99' });
+
+    // Provision dedicated number for Alice
+    const prov = await app.request(
+      xrpc(SWITCHBOARD_METHOD.provisionNumber),
+      jsonPost({ ownerDid: ALICE_DID, ownerUid: 'u_alice', country: 'US' }, VOXPOP_APP),
+    );
+    expect(await prov.json()).toEqual({ sid: 'PN_ALICE', phoneNumber: '+15552223333', ownerDid: ALICE_DID });
+
+    // Release refused for wrong ownerDid
+    const wrongRel = await app.request(
+      xrpc(SWITCHBOARD_METHOD.releaseNumber),
+      jsonPost({ sid: 'PN_ALICE', ownerDid: BOB_DID }, VOXPOP_APP),
+    );
+    expect(wrongRel.status).toBe(403);
+
+    // Configure IVR menu with unplayable audioUrl (falls back to TTS)
+    await app.request(
+      xrpc(SWITCHBOARD_METHOD.putScreeningConfig),
+      jsonPost(
+        {
+          ownerDid: ALICE_DID,
+          defaultTarget: { postId: 'p_default', title: 'Alice', audioUrl: 'https://cdn.example/bad.webm' },
+          options: [{ extension: '101', postId: 'p_show', title: 'Show Line' }],
+        },
+        DIALER_APP,
+      ),
+    );
+
+    // Inbound call via /webhooks/sip resolves ownerDid from To dedicated number and emits <Gather>
+    const sip = await app.request('/webhooks/sip', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'From=%2B15559998888&To=%2B15552223333',
+    });
+    const sipXml = await sip.text();
+    expect(sipXml).toContain('<Gather');
+    expect(sipXml).toContain('Press 1 0 1 for Show Line');
+    expect(sipXml).not.toContain('bad.webm');
+
+    // Caller presses 101 -> routed to p_show recording webhook
+    const input = await app.request(`/webhooks/twilio/handle-input?ownerDid=${encodeURIComponent(ALICE_DID)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'Digits=101',
+    });
+    expect(await input.text()).toContain('promptPostId=p_show');
+
+    // Recording webhook invokes onRecordingComplete with honest provenance
+    const rec = await app.request(
+      `/webhooks/twilio/record?ownerDid=${encodeURIComponent(ALICE_DID)}&promptPostId=p_show`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'From=%2B15559998888&RecordingUrl=https%3A%2F%2Fapi.twilio.com%2F2010-04-01%2FAccounts%2FAC1%2FRecordings%2FRE1&RecordingSid=RE1',
+      },
+    );
+    expect(rec.status).toBe(200);
+    expect(onRecordingComplete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ownerDid: ALICE_DID,
+        promptPostId: 'p_show',
+        recordingSid: 'RE1',
+      }),
+    );
+
+    // Release succeeds for actual ownerDid
+    const okRel = await app.request(
+      xrpc(SWITCHBOARD_METHOD.releaseNumber),
+      jsonPost({ sid: 'PN_ALICE', ownerDid: ALICE_DID }, VOXPOP_APP),
+    );
+    expect(await okRel.json()).toEqual({ released: true });
   });
 });

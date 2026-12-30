@@ -10,11 +10,33 @@ import {
   type BindPhoneParams,
   type BindPhoneResult,
   type CallerVerificationRecord,
+  type DedicatedNumberRecord,
   isSmsMethod,
   type PhoneBindingRecord,
   type ScreeningConfigRecord,
   type SwitchboardStore,
 } from './store';
+
+const DedicatedNumberRow = z.object({
+  sid: z.string(),
+  owner_did: z.string(),
+  owner_uid: z.string().nullable(),
+  phone_number: z.string(),
+  phone_hash: z.string(),
+  created_at: z.number(),
+});
+
+function toDedicatedNumber(row: unknown): DedicatedNumberRecord {
+  const r = DedicatedNumberRow.parse(row);
+  return {
+    sid: r.sid,
+    ownerDid: r.owner_did,
+    ownerUid: r.owner_uid,
+    phoneNumber: r.phone_number,
+    phoneHash: r.phone_hash,
+    createdAt: r.created_at,
+  };
+}
 
 const BindingRow = z.object({
   uid: z.string(),
@@ -276,5 +298,44 @@ export class D1Store implements SwitchboardStore {
   async getScreeningConfigByUid(ownerUid: string) {
     const row = await this.db.prepare('SELECT * FROM screening_configs WHERE owner_uid = ? LIMIT 1').bind(ownerUid).first();
     return row ? toConfig(row) : null;
+  }
+
+  async putDedicatedNumber(r: DedicatedNumberRecord) {
+    await this.db
+      .prepare(
+        `INSERT INTO dedicated_numbers (sid, owner_did, owner_uid, phone_number, phone_hash, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (sid) DO UPDATE SET
+           owner_did = excluded.owner_did,
+           owner_uid = excluded.owner_uid,
+           phone_number = excluded.phone_number,
+           phone_hash = excluded.phone_hash`,
+      )
+      .bind(r.sid, r.ownerDid, r.ownerUid, r.phoneNumber, r.phoneHash, r.createdAt)
+      .run();
+    return r;
+  }
+
+  async getDedicatedNumberBySid(sid: string) {
+    const row = await this.db.prepare('SELECT * FROM dedicated_numbers WHERE sid = ?').bind(sid).first();
+    return row ? toDedicatedNumber(row) : null;
+  }
+
+  async getDedicatedNumberByPhoneHash(phoneHash: string) {
+    const row = await this.db.prepare('SELECT * FROM dedicated_numbers WHERE phone_hash = ? LIMIT 1').bind(phoneHash).first();
+    return row ? toDedicatedNumber(row) : null;
+  }
+
+  async listDedicatedNumbersByOwner(ownerDid: string) {
+    const { results } = await this.db
+      .prepare('SELECT * FROM dedicated_numbers WHERE owner_did = ? ORDER BY created_at ASC')
+      .bind(ownerDid)
+      .all();
+    return results.map(toDedicatedNumber);
+  }
+
+  async deleteDedicatedNumber(sid: string) {
+    const res = await this.db.prepare('DELETE FROM dedicated_numbers WHERE sid = ?').bind(sid).run();
+    return (res.meta.changes ?? 0) > 0;
   }
 }
