@@ -60,6 +60,14 @@ export function friendlyNameForOwner(ownerTag: string): string {
   return `Switchboard ${ownerTag}`;
 }
 
+/**
+ * Labels that prove `ownerTag` owns a number. Vox Pop's retired telephony service
+ * bought numbers as `VoxPop <uid>` before Switchboard took over the same account.
+ */
+function isOwnedBy(friendlyName: string | undefined, ownerTag: string): boolean {
+  return friendlyName === friendlyNameForOwner(ownerTag) || friendlyName === `VoxPop ${ownerTag}`;
+}
+
 export function createTwilioRestClient(opts: CreateTwilioRestClientOptions): TwilioRestClient {
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
   const authHeader = `Basic ${btoa(`${opts.accountSid}:${opts.authToken}`)}`;
@@ -168,8 +176,7 @@ export function createTwilioRestClient(opts: CreateTwilioRestClientOptions): Twi
         throw new Error(`Twilio number fetch failed with HTTP ${fetchRes.status}`);
       }
       const number = IncomingNumberSchema.parse(await fetchRes.json());
-      const expected = friendlyNameForOwner(input.expectedOwnerTag);
-      if (number.friendly_name !== expected) {
+      if (!isOwnedBy(number.friendly_name, input.expectedOwnerTag)) {
         throw new Error('Refusing to release a Twilio number that does not belong to this owner');
       }
 

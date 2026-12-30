@@ -98,6 +98,27 @@ describe('createTwilioRestClient', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(fetchImpl.mock.calls[1]![1]?.method).toBe('DELETE');
   });
+
+  it('deletes a number the retired Vox Pop telephony service bought for the same owner', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ sid: 'PN1', phone_number: '+15550001111', friendly_name: 'VoxPop alice' }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const client = createTwilioRestClient({ accountSid: 'AC1', authToken: 'tok', fetchImpl });
+    await client.releaseNumber({ sid: 'PN1', expectedOwnerTag: 'alice' });
+    expect(fetchImpl.mock.calls[1]![1]?.method).toBe('DELETE');
+  });
+
+  it.each(['VoxPop bob', 'VoxPop ', 'alice'])('refuses to delete a number labelled %j for alice', async (friendly_name) => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ sid: 'PN1', phone_number: '+15550001111', friendly_name }), { status: 200 }));
+    const client = createTwilioRestClient({ accountSid: 'AC1', authToken: 'tok', fetchImpl });
+    await expect(client.releaseNumber({ sid: 'PN1', expectedOwnerTag: 'alice' })).rejects.toThrow(/does not belong/);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('compileCallActionsToTwiml', () => {
