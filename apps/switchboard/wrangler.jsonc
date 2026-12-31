@@ -4,6 +4,8 @@
   "main": "src/worker.ts",
   "compatibility_date": "2026-10-13",
   "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "routes": [{ "pattern": "switchboard.phonicfactory.com", "custom_domain": true }],
   "observability": {
     "enabled": true,
     "traces": {
@@ -19,16 +21,17 @@
     }
   ],
   "vars": {
-    // Env-driven so Switchboard can deploy on *.workers.dev and move to a custom domain later.
-    "PUBLIC_BASE_URL": "https://switchboard.bbthorson.workers.dev",
-    "SWITCHBOARD_DID": "did:web:switchboard.bbthorson.workers.dev",
+    // This address is also the service's identity (did:web), and other apps store it.
+    // Changing it means updating every caller.
+    "PUBLIC_BASE_URL": "https://switchboard.phonicfactory.com",
+    "SWITCHBOARD_DID": "did:web:switchboard.phonicfactory.com",
     // Comma-separated app DIDs allowed on the app-to-service XRPC plane. Empty = fail closed.
     "ALLOWED_CALLER_DIDS": "did:web:did.voxpop.audio",
     // Subset allowed to mutate bindings / issue verification tokens / createUnverified=true.
     "PROVISION_CALLER_DIDS": "did:web:did.voxpop.audio",
     // Bouncer service used for cross-app list screening (e.g. kinship:support, dialer:blocked).
-    "BOUNCER_BASE_URL": "https://bouncer.bbthorson.workers.dev",
-    "BOUNCER_DID": "did:web:bouncer.bbthorson.workers.dev",
+    "BOUNCER_BASE_URL": "https://bouncer.phonicfactory.com",
+    "BOUNCER_DID": "did:web:bouncer.phonicfactory.com",
     // Outbound voice/SMS geo-permission calling codes. Default = NANP (+1) only.
     "TELEPHONY_ALLOWED_CALLING_CODES": "1"
   },
