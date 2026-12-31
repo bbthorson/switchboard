@@ -115,6 +115,12 @@ describe('Switchboard app', () => {
     expect(onRecordingComplete).toHaveBeenCalledTimes(1);
   });
 
+  it('sends the bare address to its docs page', async () => {
+    const res = await makeApp().app.request('/');
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('https://phonicfactory.com/parts/switchboard/');
+  });
+
   it('serves /health and /.well-known/did.json', async () => {
     const { app } = makeApp();
     expect((await app.request('/health')).status).toBe(200);

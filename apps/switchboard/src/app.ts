@@ -136,6 +136,9 @@ export function createApp(deps: AppDeps) {
     await next();
   };
 
+  // Someone opening the bare address in a browser gets the docs.
+  app.get('/', (c) => c.redirect('https://phonicfactory.com/parts/switchboard/'));
+
   app.get('/health', (c) => c.json({ ok: true, service: 'switchboard' }));
 
   app.get('/.well-known/did.json', (c) => {
